@@ -271,13 +271,18 @@ body {
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 600;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
 .zoom-control button:nth-child(2) {
-  min-width: 44px;
+  width: auto;
+  min-width: max(44px, 3.2em);
+  padding: 0 0.45em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .zoom-control button:last-child {
