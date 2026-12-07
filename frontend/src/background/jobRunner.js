@@ -246,7 +246,10 @@ export class BackgroundJobRunner {
             this.addLog(`Clean Bookmark Titles: ${cleanTitles ? 'On' : 'Off'}`);
         } else {
             this.addLog('Starting AI Organization in Background...');
-            this.addLog(`Using Model: ${detectProvider(apiKey) === 'gemini' ? 'Google Gemini' : 'OpenRouter'} ${selectedModel || 'Default'}`);
+            const modelSummary = selectedModel === 'google/gemini-4-hydrogen'
+                ? `${selectedModel} (taxonomy) + 3.5 Flash Lite (classification)`
+                : (selectedModel || 'Default');
+            this.addLog(`Using Model: ${detectProvider(apiKey) === 'gemini' ? 'Google Gemini' : 'OpenRouter'} ${modelSummary}`);
             this.addLog(`Subfolder Organization: ${subfolderTarget || 'medium'}`);
             this.addLog(`Folder Content Sorting: ${schemaSortOrder || 'Alphabetical (A–Z)'}`);
             this.addLog(`Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`);

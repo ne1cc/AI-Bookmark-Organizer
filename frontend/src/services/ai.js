@@ -315,6 +315,22 @@ export function detectProvider(apiKey) {
     return key && !key.startsWith('sk-') ? 'gemini' : 'openrouter';
 }
 
+export const BULK_CLASSIFICATION_MODEL = 'google/gemini-3.5-flash-lite';
+
+/**
+ * Routes bulk classification and census calls for heavy Hydrogen models to
+ * Flash Lite while keeping taxonomy/schema design on Hydrogen.
+ *
+ * Contract:
+ * - Returns `BULK_CLASSIFICATION_MODEL` when `model` matches `/hydrogen/i`.
+ * - Returns `model` unchanged otherwise.
+ */
+export function classificationModelFor(model) {
+    return typeof model === 'string' && /hydrogen/i.test(model)
+        ? BULK_CLASSIFICATION_MODEL
+        : model;
+}
+
 // Model ids in the UI are OpenRouter-namespaced ("google/gemini-4-hydrogen").
 // The native Gemini API wants the bare id ("gemini-4-hydrogen").
 export function geminiModelId(model) {
@@ -1020,7 +1036,7 @@ export async function generateSchema(bookmarks, apiKey, baseCategories, model = 
     const schemaSource = sampleForSchema(bookmarks, sampleLimit);
     const names = dedupeCategoryNames(baseCategories);
     const census = names.length > 1
-        ? await censusShares(schemaSource, names, apiKey, model, isCancelled, onRetry)
+        ? await censusShares(schemaSource, names, apiKey, classificationModelFor(model), isCancelled, onRetry)
         : null;
     const shares = census
         ? census.shares

@@ -82,8 +82,8 @@ const MODEL_OPTIONS = [
         name: '4 Hydrogen',
         label: '4 Hydrogen',
         badge: 'Best',
-        desc: 'Recommended default — most capable: complex taxonomies and heavy loads with rich nested structures.',
-        description: 'Recommended default — most capable: complex taxonomies and heavy loads with rich nested structures.'
+        desc: 'Recommended default — designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite.',
+        description: 'Recommended default — designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite.'
     },
 ]
 
@@ -1288,11 +1288,14 @@ export default function Organizer({ theme = 'light' }) {
                 ]);
             } else {
                 const selectedModelLabel = models.find(m => m.id === selectedModel)?.label || selectedModel;
+                const modelSummary = selectedModel === 'google/gemini-4-hydrogen'
+                    ? `${selectedModelLabel} (taxonomy) + 3.5 Flash Lite (classification)`
+                    : selectedModelLabel;
                 const subfolderLabel = subfolderOptions.find(opt => opt.id === subfolderTarget)?.label || subfolderTarget;
                 const sortLabel = SCHEMA_SORT_OPTIONS.find(opt => opt.id === schemaSortOrder)?.label || 'Alphabetical (A–Z)';
                 setLogs([
                     { message: 'Starting AI Organization...', timestamp: new Date() },
-                    { message: `Using Model: ${provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} ${selectedModelLabel}`, timestamp: new Date() },
+                    { message: `Using Model: ${provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} ${modelSummary}`, timestamp: new Date() },
                     { message: `Subfolder Organization: ${subfolderLabel}`, timestamp: new Date() },
                     { message: `Folder Content Sorting: ${sortLabel}`, timestamp: new Date() },
                     { message: `Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`, timestamp: new Date() },

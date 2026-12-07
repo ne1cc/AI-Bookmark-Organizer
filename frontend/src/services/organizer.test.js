@@ -314,6 +314,10 @@ describe('filterReachableBookmarks', () => {
 })
 
 describe('OrganizerService adaptive batch sizes', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
     it('uses larger batch sizes up to 50 for faster processing with Flash models', () => {
         const service = createOrganizerService('test-key', [], () => {}, 'google/gemini-3.8-flash')
 
@@ -322,9 +326,51 @@ describe('OrganizerService adaptive batch sizes', () => {
         expect(service.calculateAdaptiveBatchSize(600)).toBe(50)
     })
 
-    it('uses smaller batches for the heavy Hydrogen model', () => {
-        const service = createOrganizerService('test-key', [], () => {}, 'google/gemini-4-hydrogen')
-        expect(service.calculateAdaptiveBatchSize(600)).toBe(40)
+    it('uses smaller batches for non-routed Pro models and full Flash batches for routed Hydrogen', () => {
+        const proService = createOrganizerService('test-key', [], () => {}, 'google/gemini-3.1-pro-preview')
+        expect(proService.calculateAdaptiveBatchSize(600)).toBe(40)
+
+        const hydrogenService = createOrganizerService('test-key', [], () => {}, 'google/gemini-4-hydrogen')
+        expect(hydrogenService.calculateAdaptiveBatchSize(600)).toBe(50)
+    })
+
+    it('routes Hydrogen taxonomy calls to 4 Hydrogen and bulk classification/rehome/detail/census calls to 3.5 Flash Lite', async () => {
+        const bookmarks = Array.from({ length: 8 }, (_, i) => ({
+            title: `Link ${i}`,
+            url: `https://example.com/${i}`
+        }))
+        const schemaSpy = vi.spyOn(ai, 'generateSchema').mockResolvedValue({
+            categories: [
+                { name: 'Tech', sub_categories: ['Tools'] },
+                { name: 'Finance', sub_categories: [] }
+            ]
+        })
+        const classifySpy = vi.spyOn(ai, 'classifyBatch').mockImplementation(async (batch) =>
+            batch.map((b, i) => ({
+                ...b,
+                category: 'Tech',
+                sub_category: i < 6 ? 'Tools' : 'General'
+            }))
+        )
+        const rehomeSpy = vi.spyOn(ai, 'classifyRehomeBatch').mockImplementation(async (batch) =>
+            batch.map(b => ({ ...b, sub_category: 'Tools' }))
+        )
+        const detailSchemaSpy = vi.spyOn(ai, 'generateDetailSchemas').mockResolvedValue(
+            new Map([['tech\u0000tools', ['Editors', 'Terminals']]])
+        )
+        const detailClassifySpy = vi.spyOn(ai, 'classifyDetailBatch').mockImplementation(async (batch) =>
+            batch.map((b, i) => ({ ...b, detail_category: i % 2 ? 'Terminals' : 'Editors' }))
+        )
+        vi.spyOn(bookmarksExport, 'downloadBookmarks').mockImplementation(() => {})
+
+        const service = createOrganizerService('test-key', ['Tech', 'Finance'], () => {}, 'google/gemini-4-hydrogen')
+        await service.start(bookmarks)
+
+        expect(schemaSpy.mock.calls[0][3]).toBe('google/gemini-4-hydrogen')
+        expect(detailSchemaSpy.mock.calls[0][2]).toBe('google/gemini-4-hydrogen')
+        expect(classifySpy.mock.calls[0][3]).toBe('google/gemini-3.5-flash-lite')
+        expect(rehomeSpy.mock.calls[0][3]).toBe('google/gemini-3.5-flash-lite')
+        expect(detailClassifySpy.mock.calls[0][3]).toBe('google/gemini-3.5-flash-lite')
     })
 })
 
@@ -479,7 +525,7 @@ describe('OrganizerService cleanTitles integration', () => {
             expect.arrayContaining([expect.objectContaining({ url: 'https://example.com' })]),
             'test-key',
             expect.any(Object),
-            'google/gemini-4-hydrogen',
+            'google/gemini-3.5-flash-lite',
             false,
             expect.any(Function),
             expect.any(Function)

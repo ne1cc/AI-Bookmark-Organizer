@@ -1,5 +1,5 @@
 import { getBookmarks, findOrCreateFolder, clearFolderCache, shouldCreateSubFolder, moveBookmark, removeBookmark, getBookmarkChildren, getOtherBookmarksRootId, flattenBookmarks } from './bookmarks';
-import { generateSchema, generateInferredSchema, normalizeSchema, compileSchemaIndex, classifyBatch, classifyRehomeBatch, classifyDetailBatch, generateDetailSchemas, fallbackCategoryForSchema, normalizeClassificationForSchema, SCHEMA_SAMPLE_LIMIT, DETAIL_CLASSIFICATION_BATCH_SIZE, isNetworkError, isRateLimitError, retryCause } from './ai';
+import { generateSchema, generateInferredSchema, normalizeSchema, compileSchemaIndex, classificationModelFor, classifyBatch, classifyRehomeBatch, classifyDetailBatch, generateDetailSchemas, fallbackCategoryForSchema, normalizeClassificationForSchema, SCHEMA_SAMPLE_LIMIT, DETAIL_CLASSIFICATION_BATCH_SIZE, isNetworkError, isRateLimitError, retryCause } from './ai';
 import { downloadBookmarks } from './bookmarks_export';
 import { reconcileSubcategories, groupEligibleDetailCandidates, reconcileDetailCategories, canonicalKey, isExemptCategory } from './reconcile';
 import { buildRows, applyOps, detailStats } from './resultEditor';
@@ -303,6 +303,7 @@ export class OrganizerService {
             rawOnProgress(payload);
         };
         this.model = model;
+        this.classificationModel = classificationModelFor(model);
         this.subfolderTarget = subfolderTarget;
         this.removeDuplicates = removeDuplicates;
         this.cleanTitles = cleanTitles;
@@ -472,7 +473,7 @@ export class OrganizerService {
                 batchData,
                 this.apiKey,
                 schema,
-                this.model,
+                this.classificationModel,
                 this.cleanTitles,
                 () => this.isCancelled,
                 ({ delayMs, isRateLimit, error }) => {
@@ -606,8 +607,8 @@ export class OrganizerService {
     }
 
     calculateAdaptiveBatchSize(totalBookmarks) {
-        // Heavy models (pro tier, Hydrogen) get smaller batches.
-        const isProModel = /pro|hydrogen/i.test(this.model);
+        // Heavy models (pro tier) get smaller batches; routed Hydrogen runs bulk classification on Flash Lite.
+        const isProModel = /pro|hydrogen/i.test(this.classificationModel || this.model);
 
         if (totalBookmarks < 50) {
             return isProModel ? 20 : 30;
@@ -1105,7 +1106,7 @@ export class OrganizerService {
                     batchData,
                     this.apiKey,
                     schema,
-                    this.model,
+                    this.classificationModel,
                     this.cleanTitles,
                     () => this.isCancelled,
                     ({ delayMs, isRateLimit, error }) => {
@@ -1217,7 +1218,7 @@ export class OrganizerService {
                         indexes.map(index => classified[index]),
                         this.apiKey,
                         foldersByCategory,
-                        this.model,
+                        this.classificationModel,
                         () => this.isCancelled,
                         ({ delayMs, isRateLimit, error }) => this.onProgress({
                             status: 'warning',
@@ -1306,7 +1307,7 @@ export class OrganizerService {
                     const { key, names, chunk, label } = detailTasks[taskIdx];
                     try {
                         detailed[taskIdx] = retainDetailRunOrdinals(
-                            await classifyDetailBatch(chunk, this.apiKey, names, this.model,
+                            await classifyDetailBatch(chunk, this.apiKey, names, this.classificationModel,
                                 () => this.isCancelled,
                                 ({ delayMs, isRateLimit, error }) => this.onProgress({
                                     status: 'warning',
