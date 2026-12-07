@@ -203,6 +203,20 @@ describe('bookmarks write wrappers', () => {
         expect(removedIds).toEqual(['new'])
     })
 
+    it('findDuplicateBookmarks retains the oldest dated copy over undated duplicates', () => {
+        const tree = [{
+            id: 'root',
+            children: [
+                { id: '1', url: 'https://example.com', dateAdded: 0 },
+                { id: '2', url: 'https://example.com' },
+                { id: '3', url: 'https://example.com', dateAdded: 200 },
+                { id: '4', url: 'https://example.com', dateAdded: 100 }
+            ]
+        }];
+        const res = findDuplicateBookmarks(tree);
+        expect(res.duplicates.map(d => d.id)).toEqual(['3', '1', '2']);
+    })
+
     it('getBookmarkChildren resolves the children array', async () => {
         global.chrome = { runtime: {}, bookmarks: { getChildren: vi.fn((pid, cb) => cb([{ id: '10' }, { id: '11' }])) } }
         await expect(getBookmarkChildren('2')).resolves.toEqual([{ id: '10' }, { id: '11' }])
