@@ -578,7 +578,6 @@ export class OrganizerService {
             );
 
             this.onProgress({ status: 'success', message: 'Schema generation succeeded on the smaller sample.' });
-            this.onProgress({ status: 'info', message: this.describeSchema(schema) });
             return schema;
         } catch (retryErr) {
             if (this.isCancelled || retryErr?.isCancelled) return null;
@@ -951,6 +950,7 @@ export class OrganizerService {
         }
 
         let schema;
+        let usedFallback = false;
         try {
             const schemaRetryReporter = ({ delayMs, isRateLimit, isSchemaCorrection, error }) => {
                 // The corrective round-trip is not a transport failure:
@@ -980,16 +980,6 @@ export class OrganizerService {
                     links, this.apiKey, this.categories, this.model, this.subfolderTarget,
                     () => this.isCancelled, schemaRetryReporter
                 );
-            this.onProgress({ status: 'info', message: 'Generated category schema:' });
-            if (schema && schema.categories) {
-                schema.categories.forEach(cat => {
-                    const subCats = cat.sub_categories && cat.sub_categories.length > 0
-                        ? ` (${cat.sub_categories.join(', ')})`
-                        : '';
-                    this.onProgress({ status: 'info', message: `  • ${cat.name}${subCats}` });
-                });
-            }
-            this.onProgress({ status: 'info', message: this.describeSchema(schema), percent: 14 });
         } catch (err) {
             if (this.isCancelled || err?.isCancelled) {
                 return this.cancelled();
@@ -1015,6 +1005,7 @@ export class OrganizerService {
             if (!schema) {
                 const { schema: fallback, curatedCount, carriedCount } = buildFallbackSchema(this.categories, err?.partialSchema);
                 schema = fallback;
+                usedFallback = true;
 
                 // `status` is a lifecycle signal in both consumers, not a
                 // log severity: 'error' would flip the panel to a terminal
@@ -1028,7 +1019,6 @@ export class OrganizerService {
                     status: 'warning',
                     message: `Fallback structure: ${curatedCount} categor${curatedCount === 1 ? 'y' : 'ies'} from built-in defaults, ${carriedCount} salvaged from the AI response.`
                 });
-                this.onProgress({ status: 'info', message: this.describeSchema(schema) });
 
                 const structureless = schema.categories.filter(c => c.sub_categories.length === 0).length;
                 if (structureless > 0) {
@@ -1050,6 +1040,25 @@ export class OrganizerService {
         if (!inferenceMode) {
             schema = buildAuthoritativeSchema(this.categories, schema);
         }
+
+        // Emit the one-line summary once after any fallback or authoritative
+        // normalization, carrying the structured schema for the live UI card.
+        const schemaPayload = Array.isArray(schema?.categories) && schema.categories.length > 0
+            ? {
+                inferred: inferenceMode,
+                fallback: usedFallback,
+                categories: schema.categories.map(cat => ({
+                    name: cat.name,
+                    sub_categories: Array.isArray(cat.sub_categories) ? [...cat.sub_categories] : []
+                }))
+            }
+            : null;
+        this.onProgress({
+            status: 'info',
+            message: this.describeSchema(schema),
+            percent: 14,
+            ...(schemaPayload ? { schema: schemaPayload } : {})
+        });
         return schema;
     }
 

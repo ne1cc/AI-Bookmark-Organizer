@@ -1297,16 +1297,20 @@ exports[`start() golden snapshots > G5 file AI with detail enrichment > inferred
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Frontend)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 1 categories, 1 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Frontend",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": true,
+      },
       "status": "info",
     },
     {
@@ -1499,20 +1503,26 @@ exports[`start() golden snapshots > G6 browser AI placement > schemaSortOrder al
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Tools)",
-      "status": "info",
-    },
-    {
-      "message": "  • Finance (Banking)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 2 categories, 2 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Tools",
+            ],
+          },
+          {
+            "name": "Finance",
+            "sub_categories": [
+              "Banking",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": false,
+      },
       "status": "info",
     },
     {
@@ -1779,20 +1789,26 @@ exports[`start() golden snapshots > G6 browser AI placement > schemaSortOrder da
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Tools)",
-      "status": "info",
-    },
-    {
-      "message": "  • Finance (Banking)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 2 categories, 2 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Tools",
+            ],
+          },
+          {
+            "name": "Finance",
+            "sub_categories": [
+              "Banking",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": false,
+      },
       "status": "info",
     },
     {
@@ -2059,20 +2075,26 @@ exports[`start() golden snapshots > G6 browser AI placement > schemaSortOrder do
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Tools)",
-      "status": "info",
-    },
-    {
-      "message": "  • Finance (Banking)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 2 categories, 2 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Tools",
+            ],
+          },
+          {
+            "name": "Finance",
+            "sub_categories": [
+              "Banking",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": false,
+      },
       "status": "info",
     },
     {
@@ -2339,20 +2361,26 @@ exports[`start() golden snapshots > G6 browser AI placement > schemaSortOrder no
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Tools)",
-      "status": "info",
-    },
-    {
-      "message": "  • Finance (Banking)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 2 categories, 2 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Tools",
+            ],
+          },
+          {
+            "name": "Finance",
+            "sub_categories": [
+              "Banking",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": false,
+      },
       "status": "info",
     },
     {
@@ -2614,20 +2642,26 @@ exports[`start() golden snapshots > G6b browser AI third-level folders > creates
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Tools)",
-      "status": "info",
-    },
-    {
-      "message": "  • Finance (Banking)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 2 categories, 2 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Tools",
+            ],
+          },
+          {
+            "name": "Finance",
+            "sub_categories": [
+              "Banking",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": false,
+      },
       "status": "info",
     },
     {
@@ -3082,16 +3116,20 @@ exports[`start() golden snapshots > G7 multi-batch AI with one failed batch > cl
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech (Tools)",
-      "status": "info",
-    },
-    {
       "message": "Schema: 1 categories, 1 subcategories (avg 1.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [
+              "Tools",
+            ],
+          },
+        ],
+        "fallback": false,
+        "inferred": true,
+      },
       "status": "info",
     },
     {
@@ -4218,16 +4256,18 @@ exports[`start() golden snapshots > G8 early exits > cancel during classificatio
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech",
-      "status": "info",
-    },
-    {
       "message": "Schema: 1 categories, 0 subcategories (avg 0.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [],
+          },
+        ],
+        "fallback": false,
+        "inferred": true,
+      },
       "status": "info",
     },
     {
@@ -4344,16 +4384,18 @@ exports[`start() golden snapshots > G8 early exits > snapshot failure aborts bef
       "status": "processing",
     },
     {
-      "message": "Generated category schema:",
-      "status": "info",
-    },
-    {
-      "message": "  • Tech",
-      "status": "info",
-    },
-    {
       "message": "Schema: 1 categories, 0 subcategories (avg 0.0 per category).",
       "percent": 14,
+      "schema": {
+        "categories": [
+          {
+            "name": "Tech",
+            "sub_categories": [],
+          },
+        ],
+        "fallback": false,
+        "inferred": false,
+      },
       "status": "info",
     },
     {

@@ -27,7 +27,8 @@ export class BackgroundJobRunner {
             count: null,
             completedAt: null,
             plan: null,
-            result: null
+            result: null,
+            generatedSchema: null
         };
         this.organizer = null;
         this.keepAliveTimer = null;
@@ -155,7 +156,8 @@ export class BackgroundJobRunner {
                         count: this.currentJob.count,
                         completedAt: this.currentJob.completedAt,
                         plan: this.currentJob.plan,
-                        result: this.currentJob.result
+                        result: this.currentJob.result,
+                        generatedSchema: this.currentJob.generatedSchema
                     }
                 });
             } catch {
@@ -217,7 +219,8 @@ export class BackgroundJobRunner {
             count: null,
             completedAt: null,
             plan: null,
-            result: null
+            result: null,
+            generatedSchema: null
         };
 
         this.startKeepAlive();
@@ -253,6 +256,11 @@ export class BackgroundJobRunner {
                 if (data.dateSpan) {
                     this.currentJob.activeDateSpan = data.dateSpan;
                 }
+                // Only publish the live schema card on non-review AI runs;
+                // review mode already surfaces the proposed plan in ReviewPanel.
+                if (data.schema && !reviewFolders && !flatDateSort) {
+                    this.currentJob.generatedSchema = data.schema;
+                }
                 if (data.status === 'info') {
                     this.addLog(data.message);
                 } else if (data.status === 'processing') {
@@ -276,11 +284,13 @@ export class BackgroundJobRunner {
                         this.currentJob.status = 'idle';
                         this.currentJob.progress = 0;
                         this.currentJob.backgroundNotice = '';
+                        this.currentJob.generatedSchema = null;
                     }
                 } else if (data.status === 'error') {
                     this.currentJob.errorMsg = data.message;
                     this.currentJob.backgroundNotice = '';
                     this.currentJob.status = 'error';
+                    this.currentJob.generatedSchema = null;
                 } else if (data.status === 'success') {
                     this.addLog(data.message);
                     this.currentJob.backgroundNotice = '';
@@ -289,6 +299,7 @@ export class BackgroundJobRunner {
                     this.currentJob.backgroundNotice = '';
                     this.currentJob.status = 'complete';
                     this.currentJob.progress = 100;
+                    this.currentJob.generatedSchema = null;
                 }
 
                 this.emitState();
@@ -329,6 +340,7 @@ export class BackgroundJobRunner {
                 this.currentJob.status = 'idle';
                 this.currentJob.progress = 0;
                 this.currentJob.backgroundNotice = '';
+                this.currentJob.generatedSchema = null;
                 this.stopKeepAlive();
                 this.flushState();
                 this.notify('cancelled', {});
@@ -360,6 +372,7 @@ export class BackgroundJobRunner {
                 this.currentJob.stats = enrichedStats;
                 this.currentJob.count = results.length;
                 this.currentJob.completedAt = completedAt;
+                this.currentJob.generatedSchema = null;
                 if (finalSpan) {
                     this.currentJob.activeDateSpan = finalSpan;
                 }
@@ -398,6 +411,7 @@ export class BackgroundJobRunner {
             this.currentJob.progress = 100;
             this.currentJob.count = 0;
             this.currentJob.completedAt = Date.now();
+            this.currentJob.generatedSchema = null;
             this.stopKeepAlive();
             this.flushState();
             return results;
@@ -407,6 +421,7 @@ export class BackgroundJobRunner {
                 this.currentJob.status = 'idle';
                 this.currentJob.progress = 0;
                 this.currentJob.backgroundNotice = '';
+                this.currentJob.generatedSchema = null;
                 this.stopKeepAlive();
                 this.flushState();
                 this.notify('cancelled', {});
@@ -415,6 +430,7 @@ export class BackgroundJobRunner {
             console.error('[JobRunner] Execution error:', err);
             this.currentJob.status = 'error';
             this.currentJob.errorMsg = err?.message || 'Failed to complete organization.';
+            this.currentJob.generatedSchema = null;
             this.stopKeepAlive();
             this.flushState();
             this.notify('error', { message: this.currentJob.errorMsg });
@@ -469,6 +485,7 @@ export class BackgroundJobRunner {
         this.currentJob.status = 'idle';
         this.currentJob.progress = 0;
         this.currentJob.backgroundNotice = '';
+        this.currentJob.generatedSchema = null;
         this.addLog('Cancellation requested — process cancelled.');
         this.stopKeepAlive();
         this.flushState();
@@ -490,7 +507,8 @@ export class BackgroundJobRunner {
             count: null,
             completedAt: null,
             plan: null,
-            result: null
+            result: null,
+            generatedSchema: null
         };
         // The idle snapshot flushState() writes below replaces activeJobState,
         // so only the cached results need an explicit removal here.

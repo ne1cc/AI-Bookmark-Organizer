@@ -646,6 +646,80 @@ describe('BackgroundJobRunner', () => {
 
     });
 
+    describe('live generated schema state', () => {
+        const sampleSchema = {
+            inferred: true,
+            fallback: false,
+            categories: [
+                { name: 'Tech', sub_categories: ['Web', 'Cloud'] },
+                { name: 'Reading', sub_categories: [] }
+            ]
+        };
+
+        it('publishes generatedSchema during non-review AI runs and clears it on completion', async () => {
+            let finishRun;
+            OrganizerService.mockImplementationOnce(function (_apiKey, _categories, onProgress) {
+                this.isCancelled = false;
+                this.cancel = vi.fn(() => { this.isCancelled = true; });
+                this.stats = {};
+                this.start = vi.fn(() => new Promise((resolve) => {
+                    onProgress({ status: 'info', message: 'Schema: 2 categories, 2 subcategories (avg 1.0 per category).', percent: 14, schema: sampleSchema });
+                    finishRun = () => resolve([{ title: 'Site', url: 'https://example.com' }]);
+                }));
+            });
+
+            const job = runner.startJob({ apiKey: 'k', categories: [], inferCategories: true, reviewFolders: false }, null);
+            await vi.advanceTimersByTimeAsync(300);
+
+            expect(runner.getState().generatedSchema).toEqual(sampleSchema);
+            const midSnapshots = globalThis.chrome.storage.session.set.mock.calls.map(([d]) => d.activeJobState).filter(Boolean);
+            expect(midSnapshots.at(-1).generatedSchema).toEqual(sampleSchema);
+
+            finishRun();
+            await job;
+            expect(runner.getState().generatedSchema).toBeNull();
+        });
+
+        it('suppresses generatedSchema when reviewFolders is enabled', async () => {
+            let finishRun;
+            OrganizerService.mockImplementationOnce(function (_apiKey, _categories, onProgress) {
+                this.isCancelled = false;
+                this.cancel = vi.fn(() => { this.isCancelled = true; });
+                this.stats = {};
+                this.start = vi.fn(() => new Promise((resolve) => {
+                    onProgress({ status: 'info', message: 'Schema: 2 categories, 2 subcategories (avg 1.0 per category).', percent: 14, schema: sampleSchema });
+                    finishRun = () => resolve([{ title: 'Site', url: 'https://example.com' }]);
+                }));
+            });
+
+            const job = runner.startJob({ apiKey: 'k', categories: [], inferCategories: true, reviewFolders: true }, null);
+            await vi.advanceTimersByTimeAsync(300);
+
+            expect(runner.getState().generatedSchema).toBeNull();
+
+            finishRun();
+            await job;
+        });
+
+        it('clears generatedSchema when cancelled', async () => {
+            OrganizerService.mockImplementationOnce(function (_apiKey, _categories, onProgress) {
+                this.isCancelled = false;
+                this.cancel = vi.fn(() => { this.isCancelled = true; });
+                this.stats = {};
+                this.start = vi.fn(() => new Promise(() => {
+                    onProgress({ status: 'info', message: 'Schema: 2 categories, 2 subcategories (avg 1.0 per category).', percent: 14, schema: sampleSchema });
+                }));
+            });
+
+            runner.startJob({ apiKey: 'k', categories: [], inferCategories: true, reviewFolders: false }, null);
+            await vi.advanceTimersByTimeAsync(300);
+            expect(runner.getState().generatedSchema).toEqual(sampleSchema);
+
+            runner.cancelJob();
+            expect(runner.getState().generatedSchema).toBeNull();
+        });
+    });
+
     it('cancels an active job cleanly', async () => {
         const cancelSpy = vi.fn();
         runner.organizer = { cancel: cancelSpy };
