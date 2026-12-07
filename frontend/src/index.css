@@ -991,26 +991,48 @@ body {
 
 .input-bookmarks-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.5rem 0.75rem;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
   padding: 0.625rem 0.75rem;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface-alt);
 }
 
-.input-bookmarks-card > :first-child {
-  flex: 1 1 12rem;
+.input-file-summary {
   min-width: 0;
 }
 
-/* Cached input file actions — compact, semantic variants that stay quiet beside the card metadata. */
+.input-file-name {
+  margin-top: 0.15rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.input-file-meta {
+  margin: 0.25rem 0 0;
+  padding-left: 1.05rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.input-file-meta > li {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Cached input file actions — compact, semantic variants aligned beneath card metadata. */
 .input-file-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 0.4rem;
   flex-wrap: wrap;
 }

@@ -1575,13 +1575,14 @@ export default function Organizer({ theme = 'light' }) {
             {/* Cached dropped-in input file (spec §12): pristine original kept for re-organize/download */}
             {inputFile && (
                 <div className="input-bookmarks-card">
-                    <div style={{ minWidth: 0 }}>
+                    <div className="input-file-summary">
                         <div className="setting-title">Input Bookmarks</div>
-                        <div className="setting-desc">
-                            {inputFile.filename} · {(inputFile.count || 0).toLocaleString()} bookmarks
-                            {inputFile.dateSpan ? ` · Dates ${formatDateSpan(inputFile.dateSpan)}` : ''}
-                            {' '}· saved {new Date(inputFile.savedAt).toLocaleString()}
-                        </div>
+                        <div className="input-file-name" title={inputFile.filename}>{inputFile.filename}</div>
+                        <ul className="input-file-meta">
+                            <li>{(inputFile.count || 0).toLocaleString()} bookmarks</li>
+                            {inputFile.dateSpan && <li>Dates {formatDateSpan(inputFile.dateSpan)}</li>}
+                            <li>Saved {new Date(inputFile.savedAt).toLocaleString()}</li>
+                        </ul>
                     </div>
                     <div className="input-file-actions">
                         <button className="input-file-action input-file-action-secondary" type="button" onClick={() => handleDownloadInput(inputFile)} title="Download the original file">Download</button>

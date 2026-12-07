@@ -2035,11 +2035,15 @@ describe('Input Bookmarks card', () => {
 
     it('renders the cached input as a card with Download, Re-organize, Remove', async () => {
         chromeWith({})
-        inputService.getInputBookmarkMeta.mockResolvedValue(cachedMeta)
+        inputService.getInputBookmarkMeta.mockResolvedValue({ ...cachedMeta, dateSpan: '6/6/2026 – 11/9/2026' })
         const { container, getByText } = render(<Organizer />)
         await waitFor(() => expect(container.querySelector('.input-bookmarks-card')).not.toBeNull())
         expect(container.querySelector('.input-bookmarks-card').textContent).toContain('b.html')
-        expect(container.querySelector('.input-bookmarks-card').textContent).toContain('3,462')
+        const bullets = [...container.querySelectorAll('.input-file-meta > li')].map(li => li.textContent)
+        expect(bullets).toHaveLength(3)
+        expect(bullets[0]).toBe('3,462 bookmarks')
+        expect(bullets[1]).toBe('Dates 6/6/2026 – 11/9/2026')
+        expect(bullets[2]).toMatch(/^Saved /)
         expect(getByText('Download')).toBeTruthy()
         expect(getByText('Re-organize')).toBeTruthy()
         expect(getByText('Remove')).toBeTruthy()
