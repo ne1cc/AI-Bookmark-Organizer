@@ -1399,6 +1399,56 @@ body {
   background: var(--bg);
 }
 
+.action-bar--inline {
+  position: static;
+}
+
+.live-schema-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.live-schema-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.live-schema-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.live-schema-item {
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.live-schema-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.live-schema-category {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.live-schema-subs {
+  margin-top: 0.125rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .action-row {
   display: flex;
   align-items: center;

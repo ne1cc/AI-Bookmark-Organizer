@@ -186,6 +186,8 @@ export default function Organizer({ theme = 'light' }) {
     const [showSchema, setShowSchema] = useState(true)
     const [showIdleSchema, setShowIdleSchema] = useState(false)
     const [copiedSchema, setCopiedSchema] = useState(false)
+    const [liveSchema, setLiveSchema] = useState(null)
+    const [copiedLiveSchema, setCopiedLiveSchema] = useState(false)
 
     const handleCopySchema = useCallback((breakdown) => {
         if (!breakdown) return
@@ -196,6 +198,32 @@ export default function Organizer({ theme = 'light' }) {
         navigator.clipboard?.writeText(text).then(() => {
             setCopiedSchema(true)
             setTimeout(() => setCopiedSchema(false), 2000)
+        })
+    }, [])
+
+    /**
+     * Copies the active run's generated category schema to the clipboard as plain text.
+     *
+     * Contract:
+     * - Formats one category per line (`Category: Sub1, Sub2` or `Category` when empty).
+     * - No-ops when schema has no categories or clipboard API is unavailable.
+     *
+     * Limits: Uses a 2s visual confirmation timeout without cleanup on unmount.
+     */
+    const handleCopyLiveSchema = useCallback((schema) => {
+        const cats = Array.isArray(schema?.categories) ? schema.categories : []
+        if (cats.length === 0) return
+        const text = cats
+            .map((cat) => {
+                const subs = Array.isArray(cat.sub_categories) && cat.sub_categories.length > 0
+                    ? `: ${cat.sub_categories.join(', ')}`
+                    : ''
+                return `${cat.name}${subs}`
+            })
+            .join('\n')
+        navigator.clipboard?.writeText(text).then(() => {
+            setCopiedLiveSchema(true)
+            setTimeout(() => setCopiedLiveSchema(false), 2000)
         })
     }, [])
 
@@ -362,6 +390,7 @@ export default function Organizer({ theme = 'light' }) {
             setStatus('idle');
             setProgress(0);
             setBackgroundNotice(INTERRUPTED_RUN_NOTICE);
+            setLiveSchema(null);
             if (!planResolverRef.current) setPlanForReview(null);
             if (!resultResolverRef.current) setResultForReview(null);
         };
@@ -381,6 +410,7 @@ export default function Organizer({ theme = 'light' }) {
                 if (state.status === 'processing') {
                     resultsRequestPendingRef.current = false
                     setStatus('processing');
+                    if (!organizerRef.current) setLiveSchema(state.generatedSchema || null);
                     if (typeof state.progress === 'number') setProgress(Math.min(99, Math.max(0, state.progress)));
                     if (state.activeDateSpan) setActiveDateSpan(state.activeDateSpan);
                     if (state.backgroundNotice !== undefined) setBackgroundNotice(state.backgroundNotice);
@@ -392,6 +422,7 @@ export default function Organizer({ theme = 'light' }) {
                     }
                 } else if (state.status === 'complete' && state.id) {
                     if (state.activeDateSpan) setActiveDateSpan(state.activeDateSpan);
+                    setLiveSchema(null);
                     setStatus('complete');
                     setProgress(100);
                     scheduleReturnToMenu();
@@ -418,6 +449,7 @@ export default function Organizer({ theme = 'light' }) {
                     }
                 } else if (state.status === 'error') {
                     resultsRequestPendingRef.current = false
+                    setLiveSchema(null);
                     setStatus('error');
                     setErrorMsg(state.errorMsg || 'Failed to complete background organization.');
                     setBackgroundNotice('');
@@ -435,6 +467,7 @@ export default function Organizer({ theme = 'light' }) {
                     // before the job we are starting has been seen.
                     if (!awaitingAckRef.current && statusRef.current === 'processing' && !organizerRef.current) {
                         if (cancellingRef.current) {
+                            setLiveSchema(null);
                             setStatus('idle');
                             setProgress(0);
                             setBackgroundNotice('');
@@ -453,6 +486,7 @@ export default function Organizer({ theme = 'light' }) {
                         const span = meta.stats?.dateSpan || meta.dateSpan;
                         if (span) setActiveDateSpan(span);
                     }
+                    setLiveSchema(null);
                     setStatus('complete');
                     setProgress(100);
                     setBackgroundNotice('');
@@ -480,17 +514,20 @@ export default function Organizer({ theme = 'light' }) {
                     const span = meta.stats?.dateSpan || meta.dateSpan;
                     if (span) setActiveDateSpan(span);
                 }
+                setLiveSchema(null);
                 setStatus('complete');
                 setProgress(100);
                 setBackgroundNotice('');
                 scheduleReturnToMenu();
             } else if (msg.type === 'JOB_ERROR') {
                 resultsRequestPendingRef.current = false
+                setLiveSchema(null);
                 setStatus('error');
                 setErrorMsg(msg.payload?.message || 'Failed to complete background organization.');
                 setBackgroundNotice('');
             } else if (msg.type === 'JOB_CANCELLED') {
                 resultsRequestPendingRef.current = false
+                setLiveSchema(null);
                 setStatus('idle');
                 setIsCancelling(false);
                 setProgress(0);
@@ -524,6 +561,7 @@ export default function Organizer({ theme = 'light' }) {
                         const aj = res.activeJobState;
                         if (aj.status === 'processing') {
                             setStatus('processing');
+                            if (aj.generatedSchema) setLiveSchema(aj.generatedSchema);
                             if (aj.plan) setPlanForReview(aj.plan);
                             if (aj.result) setResultForReview(aj.result);
                             if (typeof aj.progress === 'number') setProgress(Math.min(99, Math.max(0, aj.progress)));
@@ -1116,6 +1154,8 @@ export default function Organizer({ theme = 'light' }) {
         setProgress(0)
         setErrorMsg('')
         setBackgroundNotice('')
+        setLiveSchema(null)
+        setCopiedLiveSchema(false)
         setUploadedFile(null)
         setParsedBookmarks(null)
         setActiveDateSpan(lastOrganized?.stats?.dateSpan || lastOrganized?.dateSpan || null)
@@ -1158,7 +1198,8 @@ export default function Organizer({ theme = 'light' }) {
                     errorMsg: snapshot.errorMsg ?? '',
                     stats: snapshot.stats ?? null,
                     count: snapshot.count ?? null,
-                    completedAt: snapshot.completedAt ?? null
+                    completedAt: snapshot.completedAt ?? null,
+                    generatedSchema: snapshot.generatedSchema ?? null
                 }
             })
         } catch {}
@@ -1195,14 +1236,22 @@ export default function Organizer({ theme = 'light' }) {
         let panelRunArmed = false;
         let panelRunTerminated = false;
         let panelProgress = 0;
+        let panelSchema = null;
         let lastPanelSnapshotAt = 0;
         const panelJobId = `panel_${Date.now()}`;
         const persistPanelSnapshot = (snapshotStatus, snapshotExtras = {}) => {
+            const { force, ...restExtras } = snapshotExtras;
             const now = Date.now();
-            if (snapshotStatus === 'processing' && now - lastPanelSnapshotAt < 250) return;
+            if (snapshotStatus === 'processing' && !force && now - lastPanelSnapshotAt < 250) return;
             lastPanelSnapshotAt = now;
             if (snapshotStatus !== 'processing') panelRunTerminated = true;
-            writePanelJobSnapshot({ id: panelJobId, status: snapshotStatus, progress: panelProgress, ...snapshotExtras });
+            writePanelJobSnapshot({
+                id: panelJobId,
+                status: snapshotStatus,
+                progress: panelProgress,
+                generatedSchema: snapshotStatus === 'processing' ? panelSchema : null,
+                ...restExtras
+            });
         };
         // The panel can vanish at any moment mid-run. Before that happens the
         // page gets pagehide / visibilitychange, so rewrite the snapshot as
@@ -1257,6 +1306,8 @@ export default function Organizer({ theme = 'light' }) {
             setProgress(0);
             setErrorMsg('');
             setBackgroundNotice('');
+            setLiveSchema(null);
+            setCopiedLiveSchema(false);
 
             // Delegate to the background service worker. A port whose worker
             // has gone idle swallows postMessage silently, which used to
@@ -1393,6 +1444,11 @@ export default function Organizer({ theme = 'light' }) {
                     if (data.dateSpan) {
                         setActiveDateSpan(data.dateSpan);
                     }
+                    if (data.schema && !reviewFolders && !flatDateSort) {
+                        panelSchema = data.schema;
+                        setLiveSchema(data.schema);
+                        persistPanelSnapshot('processing', { force: true });
+                    }
                     if (data.status === 'info') {
                         addLog(data.message);
                     } else if (data.status === 'processing') {
@@ -1417,12 +1473,16 @@ export default function Organizer({ theme = 'light' }) {
                             setBackgroundNotice(data.message);
                         }
                         if (data.message?.includes('cancelled')) {
+                            panelSchema = null;
+                            setLiveSchema(null);
                             setStatus('idle');
                             setIsCancelling(false);
                             persistPanelSnapshot('idle');
                             endPanelRunTracking();
                         }
                     } else if (data.status === 'error') {
+                        panelSchema = null;
+                        setLiveSchema(null);
                         reportedErrorMessage = data.message || '';
                         setErrorMsg(data.message);
                         setBackgroundNotice('');
@@ -1433,6 +1493,8 @@ export default function Organizer({ theme = 'light' }) {
                         addLog(data.message);
                         setBackgroundNotice('');
                     } else if (data.status === 'done') {
+                        panelSchema = null;
+                        setLiveSchema(null);
                         addLog(data.message);
                         setBackgroundNotice('');
                         setStatus('complete');
@@ -1475,12 +1537,17 @@ export default function Organizer({ theme = 'light' }) {
             const results = await organizerRef.current.start(parsedBookmarks);
 
             if (organizerRef.current?.isCancelled || !results) {
+                panelSchema = null;
+                setLiveSchema(null);
                 setStatus('idle');
                 setIsCancelling(false);
                 persistPanelSnapshot('idle');
                 endPanelRunTracking();
                 return;
             }
+
+            panelSchema = null;
+            setLiveSchema(null);
 
             if (results && results.length > 0) {
                 organizedResultsRef.current = results;
@@ -1517,6 +1584,8 @@ export default function Organizer({ theme = 'light' }) {
 
         } catch (err) {
             console.error(err);
+            panelSchema = null;
+            setLiveSchema(null);
             setErrorMsg(reportedErrorMessage || err?.message || "Failed to start process.");
             setStatus('error');
             if (panelRunArmed) {
@@ -1545,6 +1614,12 @@ export default function Organizer({ theme = 'light' }) {
 
     const needsKey = !flatDateSort || cleanTitles;
     const waitingForReview = Boolean(planForReview || resultForReview);
+    const liveSchemaCategories = Array.isArray(liveSchema?.categories) ? liveSchema.categories : [];
+    const showLiveSchema = status === 'processing' && !waitingForReview && liveSchemaCategories.length > 0;
+    const liveSubfolderCount = liveSchemaCategories.reduce(
+        (sum, cat) => sum + (Array.isArray(cat.sub_categories) ? cat.sub_categories.length : 0),
+        0
+    );
     const stats = lastOrganized?.stats;
     const breakdown = stats?.categoryBreakdown;
     const hasBreakdown = Boolean(breakdown) && Object.keys(breakdown).length > 0;
@@ -2288,8 +2363,8 @@ export default function Organizer({ theme = 'light' }) {
                 </details>
             )}
 
-            {/* Sticky footer: notices sit directly above the action they explain */}
-            <div className="action-bar">
+            {/* Sticky footer (switches to normal flow when the live schema card renders below it) */}
+            <div className={`action-bar${showLiveSchema ? ' action-bar--inline' : ''}`}>
                 {/* Background Ongoing Progress / Transient Retry Notification */}
                 {status === 'processing' && backgroundNotice && (
                     <div className="notice notice-success">
@@ -2374,6 +2449,53 @@ export default function Organizer({ theme = 'light' }) {
                     </button>
                 )}
             </div>
+
+            {/* Live generated category schema: shown below progress on non-review AI runs once ready */}
+            {showLiveSchema && (
+                <details
+                    className="group live-schema-group"
+                    open
+                    aria-label={liveSchema.inferred ? 'Inferred Categories' : 'Category Schema'}
+                >
+                    <summary>
+                        <span className="group-title with-icon">
+                            <FolderTree size={14} />
+                            {liveSchema.inferred ? 'Inferred Categories' : 'Category Schema'}
+                        </span>
+                        <span className="group-value">
+                            {liveSchemaCategories.length} {liveSchemaCategories.length === 1 ? 'category' : 'categories'}
+                            {' · '}
+                            {liveSubfolderCount} {liveSubfolderCount === 1 ? 'subfolder' : 'subfolders'}
+                        </span>
+                    </summary>
+                    <div className="live-schema-toolbar">
+                        <span className="live-schema-meta">
+                            {liveSchema.fallback ? 'Default fallback' : 'Generated from bookmark sample'}
+                        </span>
+                        <button
+                            type="button"
+                            className={`btn-quiet ${copiedLiveSchema ? 'is-success' : ''}`}
+                            onClick={() => handleCopyLiveSchema(liveSchema)}
+                            title="Copy generated category schema as plain text"
+                        >
+                            {copiedLiveSchema ? <Check size={13} /> : <Copy size={13} />}
+                            {copiedLiveSchema ? 'Copied' : 'Copy'}
+                        </button>
+                    </div>
+                    <ul className="live-schema-list">
+                        {liveSchemaCategories.map((cat) => (
+                            <li key={cat.name} className="live-schema-item">
+                                <div className="live-schema-category">{cat.name}</div>
+                                <div className="live-schema-subs">
+                                    {Array.isArray(cat.sub_categories) && cat.sub_categories.length > 0
+                                        ? cat.sub_categories.join(', ')
+                                        : '(no subfolders)'}
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            )}
 
         </div>
     )
