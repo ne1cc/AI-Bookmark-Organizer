@@ -1237,7 +1237,7 @@ describe('classifyBatch and generateSchema default model and cancellation forwar
         vi.useRealTimers()
     })
 
-    it('defaults model to google/gemini-4-hydrogen in classifyBatch', async () => {
+    it('defaults model to google/gemini-3.5-flash-lite in classifyBatch', async () => {
         let capturedPayload = null
         global.fetch = vi.fn(async (url, options) => {
             capturedPayload = JSON.parse(options.body)
@@ -1263,10 +1263,10 @@ describe('classifyBatch and generateSchema default model and cancellation forwar
 
         await classifyBatch(bookmarks, 'sk-or-test-key', schema)
 
-        expect(capturedPayload.model).toBe('google/gemini-4-hydrogen')
+        expect(capturedPayload.model).toBe('google/gemini-3.5-flash-lite')
     })
 
-    it('defaults model to google/gemini-4-hydrogen in generateSchema', async () => {
+    it('defaults model to google/gemini-3.5-flash-lite in generateSchema', async () => {
         let capturedPayload = null
         global.fetch = vi.fn(async (url, options) => {
             capturedPayload = JSON.parse(options.body)
@@ -1290,7 +1290,7 @@ describe('classifyBatch and generateSchema default model and cancellation forwar
         const bookmarks = [{ title: 'Code Site', url: 'https://code.example.com' }]
         await generateSchema(bookmarks, 'sk-or-test-key', ['Tech'])
 
-        expect(capturedPayload.model).toBe('google/gemini-4-hydrogen')
+        expect(capturedPayload.model).toBe('google/gemini-3.5-flash-lite')
     })
 
     it('forwards isCancelled and onRetry from classifyBatch to withRetry', async () => {
@@ -1346,9 +1346,9 @@ describe('OrganizerService resilient batch processing and sub-batch subdivision'
         vi.restoreAllMocks()
     })
 
-    it('defaults model to google/gemini-4-hydrogen in constructor', () => {
+    it('defaults model to google/gemini-3.5-flash-lite in constructor', () => {
         const service = createOrganizerService('test-key', ['Tech'], () => {})
-        expect(service.model).toBe('google/gemini-4-hydrogen')
+        expect(service.model).toBe('google/gemini-3.5-flash-lite')
     })
 
     it('subdivides failing batches in half recursively on retry until classification succeeds without dumping to Other -> General', async () => {
@@ -2356,6 +2356,35 @@ describe('OrganizerService inferred category runs', () => {
             status: 'error',
             message: 'Could not infer categories from your bookmarks: invalid schema'
         })
+    })
+
+    it('retries inferred schema generation on a smaller sample when a large collection fails once', async () => {
+        vi.clearAllMocks()
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const inferred = {
+            categories: [{ name: 'Engineering', sub_categories: ['Frontend'] }]
+        }
+        const inferSpy = vi.spyOn(ai, 'generateInferredSchema')
+            .mockRejectedValueOnce(new Error('request timeout'))
+            .mockResolvedValueOnce(inferred)
+        const classify = vi.spyOn(ai, 'classifyBatch').mockImplementation(async (batch) =>
+            batch.map(b => ({ ...b, category: 'Engineering', sub_category: 'Frontend' }))
+        )
+        const links = Array.from({ length: 600 }, (_, i) => ({
+            title: `Bookmark ${i}`,
+            url: `https://example.com/${i}`
+        }))
+        const service = createOrganizerService(
+            'test-key', [], vi.fn(), undefined, undefined, undefined,
+            undefined, undefined, false, undefined, undefined, true
+        )
+
+        const results = await service.start(links)
+
+        expect(inferSpy).toHaveBeenCalledTimes(2)
+        expect(inferSpy.mock.calls[1][6]).toBe(500)
+        expect(classify).toHaveBeenCalled()
+        expect(results).toHaveLength(600)
     })
 
     it('keeps selected categories authoritative in manual mode', async () => {
@@ -3386,9 +3415,11 @@ describe('Progress reporting guarantees', () => {
 })
 
 describe('retryCause', () => {
-    it('names the HTTP status, an unusable answer, or the network', () => {
+    it('names the HTTP status, a timeout, an unusable answer, or the network', () => {
         expect(retryCause(Object.assign(new Error('x'), { statusCode: 503 }))).toBe('Provider is temporarily overloaded (HTTP 503)')
         expect(retryCause(Object.assign(new Error('x'), { statusCode: 599 }))).toBe('Request failed (HTTP 599)')
+        expect(retryCause(new Error('request timeout'))).toBe('Request timed out')
+        expect(retryCause(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))).toBe('Request timed out')
         expect(retryCause(Object.assign(new Error('truncated'), { retryable: true }))).toBe('Unusable response from the AI')
         expect(retryCause(new TypeError('Failed to fetch'))).toBe('Network issue')
         expect(retryCause(undefined)).toBe('Network issue')

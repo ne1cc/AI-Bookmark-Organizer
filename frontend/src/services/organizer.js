@@ -290,7 +290,7 @@ import {
 
 
 export class OrganizerService {
-    constructor(apiKey, categories, onProgress, model = "google/gemini-4-hydrogen", subfolderTarget = "medium", sortAlphabetically = true, removeDuplicates = true, cleanTitles = false, flatDateSort = false, dateSortOrder = "desc", schemaSortOrder = undefined, inferCategoriesOrFileDownload = true) {
+    constructor(apiKey, categories, onProgress, model = "google/gemini-3.5-flash-lite", subfolderTarget = "medium", sortAlphabetically = true, removeDuplicates = true, cleanTitles = false, flatDateSort = false, dateSortOrder = "desc", schemaSortOrder = undefined, inferCategoriesOrFileDownload = true) {
         this.apiKey = apiKey;
         this.categories = categories;
         const rawOnProgress = onProgress || (() => { });
@@ -553,9 +553,10 @@ export class OrganizerService {
     }
 
     // Second chance at a usable schema before giving up and using built-in
-    // defaults. Halving the sample relieves the token pressure that truncates
-    // large structures, and the balanced tier asks for less than Detailed.
-    async retrySchemaOnSmallerSample(activeLinks) {
+    // defaults (or failing in inference mode). Halving the sample relieves the
+    // token/timeout pressure that breaks large collections, and the balanced
+    // tier asks for less than Detailed.
+    async retrySchemaOnSmallerSample(activeLinks, inferenceMode = false) {
         if (this.isCancelled) return null;
         // Halve the sample limit rather than slicing the head off the list:
         // exports are grouped by folder, so the first N bookmarks are one
@@ -569,34 +570,45 @@ export class OrganizerService {
         });
 
         try {
-            const schema = await generateSchema(
-                activeLinks,
-                this.apiKey,
-                this.categories,
-                this.model,
-                'medium',
-                () => this.isCancelled,
-                ({ delayMs, isRateLimit, isSchemaCorrection, error }) => {
-                    if (isSchemaCorrection) {
-                        this.onProgress({
-                            status: 'warning',
-                            message: `The first folder structure was too flat (${error.message}) — asking the AI to try again with specifics.`
-                        });
-                        return;
-                    }
-                    const sec = Math.ceil(delayMs / 1000);
+            const onSchemaRetry = ({ delayMs, isRateLimit, isSchemaCorrection, error }) => {
+                if (isSchemaCorrection) {
                     this.onProgress({
                         status: 'warning',
-                        message: isRateLimit
-                            ? `Rate limit reached (429). Pausing for ${sec}s before retrying schema generation...`
-                            : `${retryCause(error)} during schema generation. Retrying in ${sec}s...`
+                        message: `The first folder structure was too flat (${error.message}) — asking the AI to try again with specifics.`
                     });
-                },
-                reducedLimit
-            );
+                    return;
+                }
+                const sec = Math.ceil(delayMs / 1000);
+                this.onProgress({
+                    status: 'warning',
+                    message: isRateLimit
+                        ? `Rate limit reached (429). Pausing for ${sec}s before retrying schema generation...`
+                        : `${retryCause(error)} during schema generation. Retrying in ${sec}s...`
+                });
+            };
+            const schema = inferenceMode
+                ? await generateInferredSchema(
+                    activeLinks,
+                    this.apiKey,
+                    this.model,
+                    'medium',
+                    () => this.isCancelled,
+                    onSchemaRetry,
+                    reducedLimit
+                )
+                : await generateSchema(
+                    activeLinks,
+                    this.apiKey,
+                    this.categories,
+                    this.model,
+                    'medium',
+                    () => this.isCancelled,
+                    onSchemaRetry,
+                    reducedLimit
+                );
 
             this.onProgress({ status: 'success', message: 'Schema generation succeeded on the smaller sample.' });
-            this.onProgress({ status: 'info', message: this.describeSchema(schema) });
+            this.onProgress({ status: 'info', message: this.describeSchema(schema), percent: 14 });
             return schema;
         } catch (retryErr) {
             if (this.isCancelled || retryErr?.isCancelled) return null;
@@ -1023,46 +1035,56 @@ export class OrganizerService {
             }
 
             if (inferenceMode) {
-                this.onProgress({
-                    status: 'error',
-                    message: `Could not infer categories from your bookmarks: ${err.message}`
-                });
-                throw err;
-            }
+                // Only retry on a smaller sample when the first attempt actually exceeded it.
+                const reducedLimit = Math.max(1, Math.floor(SCHEMA_SAMPLE_LIMIT / 2));
+                if (links.length > reducedLimit) {
+                    console.error('Inferred schema generation failed, retrying on smaller sample:', err);
+                    this.onProgress({ status: 'warning', message: `Schema generation failed: ${err.message}` });
+                    schema = await this.retrySchemaOnSmallerSample(links, true);
+                }
+                if (!schema) {
+                    if (this.isCancelled) return this.cancelled();
+                    this.onProgress({
+                        status: 'error',
+                        message: `Could not infer categories from your bookmarks: ${err.message}`
+                    });
+                    throw err;
+                }
+            } else {
+                console.error('Schema generation failed, falling back to curated default folders:', err);
+                this.onProgress({ status: 'warning', message: `Schema generation failed: ${err.message}` });
 
-            console.error('Schema generation failed, falling back to curated default folders:', err);
-            this.onProgress({ status: 'warning', message: `Schema generation failed: ${err.message}` });
+                // A schema-less run is what filed every bookmark under "General".
+                // Retry once on a smaller sample and the default granularity —
+                // a token ceiling or an over-ambitious structure is the common
+                // cause, and both ease off with less input.
+                schema = await this.retrySchemaOnSmallerSample(links);
 
-            // A schema-less run is what filed every bookmark under "General".
-            // Retry once on a smaller sample and the default granularity —
-            // a token ceiling or an over-ambitious structure is the common
-            // cause, and both ease off with less input.
-            schema = await this.retrySchemaOnSmallerSample(links);
+                if (!schema) {
+                    const { schema: fallback, curatedCount, carriedCount } = buildFallbackSchema(this.categories, err?.partialSchema);
+                    schema = fallback;
 
-            if (!schema) {
-                const { schema: fallback, curatedCount, carriedCount } = buildFallbackSchema(this.categories, err?.partialSchema);
-                schema = fallback;
-
-                // `status` is a lifecycle signal in both consumers, not a
-                // log severity: 'error' would flip the panel to a terminal
-                // failure screen for the rest of a run that is still going,
-                // and jobRunner does not log it at all.
-                this.onProgress({
-                    status: 'warning',
-                    message: 'AI schema generation failed — used built-in default folders. Re-run for a structure tailored to your bookmarks.'
-                });
-                this.onProgress({
-                    status: 'warning',
-                    message: `Fallback structure: ${curatedCount} categor${curatedCount === 1 ? 'y' : 'ies'} from built-in defaults, ${carriedCount} salvaged from the AI response.`
-                });
-                this.onProgress({ status: 'info', message: this.describeSchema(schema) });
-
-                const structureless = schema.categories.filter(c => c.sub_categories.length === 0).length;
-                if (structureless > 0) {
+                    // `status` is a lifecycle signal in both consumers, not a
+                    // log severity: 'error' would flip the panel to a terminal
+                    // failure screen for the rest of a run that is still going,
+                    // and jobRunner does not log it at all.
                     this.onProgress({
                         status: 'warning',
-                        message: `${structureless} custom categor${structureless === 1 ? 'y has' : 'ies have'} no built-in subfolders — those bookmarks will sit directly in the category folder.`
+                        message: 'AI schema generation failed — used built-in default folders. Re-run for a structure tailored to your bookmarks.'
                     });
+                    this.onProgress({
+                        status: 'warning',
+                        message: `Fallback structure: ${curatedCount} categor${curatedCount === 1 ? 'y' : 'ies'} from built-in defaults, ${carriedCount} salvaged from the AI response.`
+                    });
+                    this.onProgress({ status: 'info', message: this.describeSchema(schema) });
+
+                    const structureless = schema.categories.filter(c => c.sub_categories.length === 0).length;
+                    if (structureless > 0) {
+                        this.onProgress({
+                            status: 'warning',
+                            message: `${structureless} custom categor${structureless === 1 ? 'y has' : 'ies have'} no built-in subfolders — those bookmarks will sit directly in the category folder.`
+                        });
+                    }
                 }
             }
         }

@@ -54,7 +54,7 @@ const SUBFOLDER_EXPLAINER_IMAGES = {
 };
 
 /**
- * The three models offered in the picker, cheapest first; the default is the most capable (DEFAULT_MODEL_ID).
+ * The three models offered in the picker, cheapest first; the default is the fast, reliable option (DEFAULT_MODEL_ID).
  *
  * Contract:
  * - ids are OpenRouter-namespaced; the native Gemini API strips the "google/" prefix (see geminiModelId).
@@ -66,8 +66,8 @@ const MODEL_OPTIONS = [
         name: '3.5 Flash Lite',
         label: '3.5 Flash Lite',
         badge: 'Fast',
-        desc: 'Fast and low-cost for large bookmark collections.',
-        description: 'Fast and low-cost for large bookmark collections.'
+        desc: 'Recommended default — fast, reliable, and low-cost for all bookmark collections.',
+        description: 'Recommended default — fast, reliable, and low-cost for all bookmark collections.'
     },
     {
         id: 'google/gemini-3.8-flash',
@@ -82,12 +82,12 @@ const MODEL_OPTIONS = [
         name: '4 Hydrogen',
         label: '4 Hydrogen',
         badge: 'Best',
-        desc: 'Recommended default — designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite.',
-        description: 'Recommended default — designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite.'
+        desc: 'Designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite (slower on large schemas).',
+        description: 'Designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite (slower on large schemas).'
     },
 ]
 
-const DEFAULT_MODEL_ID = 'google/gemini-4-hydrogen'
+const DEFAULT_MODEL_ID = 'google/gemini-3.5-flash-lite'
 
 // Retired picker ids and the model that replaces each (Google shuts down 3.1 Flash Lite on 2027-05-07).
 const MODEL_MIGRATIONS = {
