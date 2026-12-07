@@ -19,6 +19,9 @@ export class BackgroundJobRunner {
             id: null,
             status: 'idle', // 'idle' | 'processing' | 'complete' | 'error'
             progress: 0,
+            startedAt: null,
+            pausedMs: 0,
+            reviewStartedAt: null,
             logs: [],
             activeDateSpan: null,
             backgroundNotice: '',
@@ -147,6 +150,9 @@ export class BackgroundJobRunner {
                         id: this.currentJob.id,
                         status: this.currentJob.status,
                         progress: this.currentJob.progress,
+                        startedAt: this.currentJob.startedAt,
+                        pausedMs: this.currentJob.pausedMs,
+                        reviewStartedAt: this.currentJob.reviewStartedAt,
                         logs: this.currentJob.logs.slice(-60),
                         activeDateSpan: this.currentJob.activeDateSpan,
                         backgroundNotice: this.currentJob.backgroundNotice,
@@ -192,7 +198,8 @@ export class BackgroundJobRunner {
         // A review still waiting for the previous job would hold its organizer forever.
         if (this.pendingReview) this.resolveReview(this.pendingReview.kind, 'cancel');
 
-        const jobId = `job_${Date.now()}`;
+        const startedAt = Date.now();
+        const jobId = `job_${startedAt}`;
         this.cachedResults = null;
         if (typeof chrome !== 'undefined' && chrome.storage?.session) {
             try {
@@ -209,6 +216,9 @@ export class BackgroundJobRunner {
             id: jobId,
             status: 'processing',
             progress: 0,
+            startedAt,
+            pausedMs: 0,
+            reviewStartedAt: null,
             logs: [],
             activeDateSpan: null,
             backgroundNotice: '',
@@ -429,6 +439,7 @@ export class BackgroundJobRunner {
         return new Promise((resolve) => {
             this.pendingReview = { kind, jobId, resolve };
             this.currentJob[kind] = payload;
+            this.currentJob.reviewStartedAt = Date.now();
             this.currentJob.backgroundNotice = '';
             this.addLog(kind === 'plan'
                 ? 'Folder plan ready — review it, then approve to start organizing.'
@@ -445,6 +456,10 @@ export class BackgroundJobRunner {
         if (kind === 'result' && decision === 'regenerate') return;
         this.pendingReview = null;
         this.currentJob[kind] = null;
+        if (Number.isFinite(this.currentJob.reviewStartedAt)) {
+            this.currentJob.pausedMs += Math.max(0, Date.now() - this.currentJob.reviewStartedAt);
+            this.currentJob.reviewStartedAt = null;
+        }
         const label = kind === 'plan' ? 'Plan' : 'Result review';
         this.addLog(decision === 'regenerate'
             ? 'Plan rejected — generating a new one.'
@@ -468,6 +483,9 @@ export class BackgroundJobRunner {
         }
         this.currentJob.status = 'idle';
         this.currentJob.progress = 0;
+        this.currentJob.startedAt = null;
+        this.currentJob.pausedMs = 0;
+        this.currentJob.reviewStartedAt = null;
         this.currentJob.backgroundNotice = '';
         this.addLog('Cancellation requested — process cancelled.');
         this.stopKeepAlive();
@@ -482,6 +500,9 @@ export class BackgroundJobRunner {
             id: null,
             status: 'idle',
             progress: 0,
+            startedAt: null,
+            pausedMs: 0,
+            reviewStartedAt: null,
             logs: [],
             activeDateSpan: null,
             backgroundNotice: '',
