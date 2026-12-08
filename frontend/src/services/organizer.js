@@ -1,5 +1,5 @@
 import { getBookmarks, findOrCreateFolder, clearFolderCache, shouldCreateSubFolder, moveBookmark, removeBookmark, getBookmarkChildren, getOtherBookmarksRootId, flattenBookmarks } from './bookmarks';
-import { generateSchema, generateInferredSchema, normalizeSchema, classifyBatch, classifyRehomeBatch, classifyDetailBatch, generateDetailSchemas, fallbackCategoryForSchema, normalizeClassificationForSchema, SCHEMA_SAMPLE_LIMIT, DETAIL_CLASSIFICATION_BATCH_SIZE, isNetworkError, isRateLimitError, retryCause } from './ai';
+import { generateSchema, generateInferredSchema, normalizeSchema, compileSchemaIndex, classificationModelFor, classifyBatch, classifyRehomeBatch, classifyDetailBatch, generateDetailSchemas, fallbackCategoryForSchema, normalizeClassificationForSchema, SCHEMA_SAMPLE_LIMIT, DETAIL_CLASSIFICATION_BATCH_SIZE, isNetworkError, isRateLimitError, retryCause } from './ai';
 import { downloadBookmarks } from './bookmarks_export';
 import { reconcileSubcategories, groupEligibleDetailCandidates, reconcileDetailCategories, canonicalKey, isExemptCategory } from './reconcile';
 import { buildRows, applyOps, detailStats } from './resultEditor';
@@ -78,11 +78,13 @@ export async function checkUrlReachable(url, timeoutMs = 2500) {
 // assignments tied to that record and its reconciled parent pair so duplicate
 // URLs cannot overwrite one another. File records carry a run-scoped ordinal
 // because they do not reliably have a browser bookmark id.
+const isStableRecordId = (value) =>
+    (typeof value === 'string' && value.trim().length > 0) || (typeof value === 'number' && Number.isFinite(value));
+
 function detailAssignmentKey(item) {
     const category = typeof item?.category === 'string' ? item.category.trim().toLowerCase() : '';
     const subCategory = typeof item?.sub_category === 'string' ? item.sub_category.trim().toLowerCase() : '';
-    const stableId = [item?.id, item?.key]
-        .find(value => (typeof value === 'string' && value.trim()) || (typeof value === 'number' && Number.isFinite(value)));
+    const stableId = isStableRecordId(item?.id) ? item.id : isStableRecordId(item?.key) ? item.key : undefined;
     const ordinal = Number.isInteger(item?._detailRunOrdinal) ? item._detailRunOrdinal : null;
     const recordKey = stableId === undefined
         ? `ordinal:${ordinal ?? `url:${typeof item?.url === 'string' ? item.url : ''}`}`
@@ -156,13 +158,14 @@ export async function filterReachableBookmarks(bookmarks, onProgress, isCancelle
 // Keep the oldest copy per exact URL (README promise); undated copies count as
 // newest, ties go to the earliest input. Survivors keep input order for callers.
 export function removeDuplicateUrls(bookmarks) {
-    const age = (b) => getBookmarkTimestamp(b) || Infinity;
-    const keep = new Map();
+    const keep = new Map(); // url -> { bookmark, age }
     for (const bookmark of bookmarks) {
+        const age = getBookmarkTimestamp(bookmark) || Infinity;
         const current = keep.get(bookmark.url);
-        if (!current || age(bookmark) < age(current)) keep.set(bookmark.url, bookmark);
+        if (!current || age < current.age) keep.set(bookmark.url, { bookmark, age });
     }
-    const survivors = new Set(keep.values());
+    const survivors = new Set();
+    for (const entry of keep.values()) survivors.add(entry.bookmark);
     return bookmarks.filter((bookmark) => survivors.has(bookmark));
 }
 
@@ -181,10 +184,15 @@ export function buildUrlIndex(links) {
     for (const link of links) {
         if (!link.url) continue;
         if (!index.has(link.url)) index.set(link.url, []);
-        index.get(link.url).push({ id: link.id, dateAdded: link.dateAdded || 0 });
+        const rawDate = Number(link.dateAdded);
+        // Undated nodes count as newest (Infinity) so dated copies survive dedupe.
+        const dateAdded = Number.isFinite(rawDate) && rawDate > 0 ? rawDate : Infinity;
+        index.get(link.url).push({ id: link.id, dateAdded });
     }
     for (const group of index.values()) {
-        group.sort((a, b) => (a.dateAdded - b.dateAdded) || compareIds(a.id, b.id));
+        if (group.length > 1) {
+            group.sort((a, b) => (a.dateAdded === b.dateAdded ? 0 : a.dateAdded - b.dateAdded) || compareIds(a.id, b.id));
+        }
     }
     return index;
 }
@@ -282,7 +290,7 @@ import {
 
 
 export class OrganizerService {
-    constructor(apiKey, categories, onProgress, model = "google/gemini-4-hydrogen", subfolderTarget = "medium", sortAlphabetically = true, removeDuplicates = true, cleanTitles = false, flatDateSort = false, dateSortOrder = "desc", schemaSortOrder = undefined, inferCategoriesOrFileDownload = true) {
+    constructor(apiKey, categories, onProgress, model = "google/gemini-3.5-flash-lite", subfolderTarget = "medium", sortAlphabetically = true, removeDuplicates = true, cleanTitles = false, flatDateSort = false, dateSortOrder = "desc", schemaSortOrder = undefined, inferCategoriesOrFileDownload = true) {
         this.apiKey = apiKey;
         this.categories = categories;
         const rawOnProgress = onProgress || (() => { });
@@ -295,6 +303,7 @@ export class OrganizerService {
             rawOnProgress(payload);
         };
         this.model = model;
+        this.classificationModel = classificationModelFor(model);
         this.subfolderTarget = subfolderTarget;
         this.removeDuplicates = removeDuplicates;
         this.cleanTitles = cleanTitles;
@@ -414,18 +423,27 @@ export class OrganizerService {
             return;
         }
         const order = children.map(c => String(c.id));
+        const present = new Set(order);
+        let targetIndex = 0;
         for (let i = 0; i < expectedIds.length; i++) {
+            if (this.isCancelled) break;
             const want = String(expectedIds[i]);
-            if (order[i] === want) continue;
-            const pos = order.indexOf(want);
+            if (order[targetIndex] === want) {
+                targetIndex++;
+                continue;
+            }
+            if (!present.has(want)) continue;
+            const pos = order.indexOf(want, targetIndex);
             if (pos === -1) continue;
             try {
-                await moveBookmark(want, { parentId, index: i });
+                await moveBookmark(want, { parentId, index: targetIndex });
                 order.splice(pos, 1);
-                order.splice(i, 0, want);
+                order.splice(targetIndex, 0, want);
             } catch (err) {
                 this.failedMoves.push({ title: want, reason: `reorder failed: ${err?.message || err}` });
+                continue;
             }
+            targetIndex++;
         }
     }
 
@@ -455,7 +473,7 @@ export class OrganizerService {
                 batchData,
                 this.apiKey,
                 schema,
-                this.model,
+                this.classificationModel,
                 this.cleanTitles,
                 () => this.isCancelled,
                 ({ delayMs, isRateLimit, error }) => {
@@ -535,9 +553,10 @@ export class OrganizerService {
     }
 
     // Second chance at a usable schema before giving up and using built-in
-    // defaults. Halving the sample relieves the token pressure that truncates
-    // large structures, and the balanced tier asks for less than Detailed.
-    async retrySchemaOnSmallerSample(activeLinks) {
+    // defaults (or failing in inference mode). Halving the sample relieves the
+    // token/timeout pressure that breaks large collections, and the balanced
+    // tier asks for less than Detailed.
+    async retrySchemaOnSmallerSample(activeLinks, inferenceMode = false) {
         if (this.isCancelled) return null;
         // Halve the sample limit rather than slicing the head off the list:
         // exports are grouped by folder, so the first N bookmarks are one
@@ -551,31 +570,42 @@ export class OrganizerService {
         });
 
         try {
-            const schema = await generateSchema(
-                activeLinks,
-                this.apiKey,
-                this.categories,
-                this.model,
-                'medium',
-                () => this.isCancelled,
-                ({ delayMs, isRateLimit, isSchemaCorrection, error }) => {
-                    if (isSchemaCorrection) {
-                        this.onProgress({
-                            status: 'warning',
-                            message: `The first folder structure was too flat (${error.message}) — asking the AI to try again with specifics.`
-                        });
-                        return;
-                    }
-                    const sec = Math.ceil(delayMs / 1000);
+            const onSchemaRetry = ({ delayMs, isRateLimit, isSchemaCorrection, error }) => {
+                if (isSchemaCorrection) {
                     this.onProgress({
                         status: 'warning',
-                        message: isRateLimit
-                            ? `Rate limit reached (429). Pausing for ${sec}s before retrying schema generation...`
-                            : `${retryCause(error)} during schema generation. Retrying in ${sec}s...`
+                        message: `The first folder structure was too flat (${error.message}) — asking the AI to try again with specifics.`
                     });
-                },
-                reducedLimit
-            );
+                    return;
+                }
+                const sec = Math.ceil(delayMs / 1000);
+                this.onProgress({
+                    status: 'warning',
+                    message: isRateLimit
+                        ? `Rate limit reached (429). Pausing for ${sec}s before retrying schema generation...`
+                        : `${retryCause(error)} during schema generation. Retrying in ${sec}s...`
+                });
+            };
+            const schema = inferenceMode
+                ? await generateInferredSchema(
+                    activeLinks,
+                    this.apiKey,
+                    this.model,
+                    'medium',
+                    () => this.isCancelled,
+                    onSchemaRetry,
+                    reducedLimit
+                )
+                : await generateSchema(
+                    activeLinks,
+                    this.apiKey,
+                    this.categories,
+                    this.model,
+                    'medium',
+                    () => this.isCancelled,
+                    onSchemaRetry,
+                    reducedLimit
+                );
 
             this.onProgress({ status: 'success', message: 'Schema generation succeeded on the smaller sample.' });
             return schema;
@@ -588,8 +618,8 @@ export class OrganizerService {
     }
 
     calculateAdaptiveBatchSize(totalBookmarks) {
-        // Heavy models (pro tier, Hydrogen) get smaller batches.
-        const isProModel = /pro|hydrogen/i.test(this.model);
+        // Heavy models (pro tier) get smaller batches; routed Hydrogen runs bulk classification on Flash Lite.
+        const isProModel = /pro|hydrogen/i.test(this.classificationModel || this.model);
 
         if (totalBookmarks < 50) {
             return isProModel ? 20 : 30;
@@ -744,15 +774,19 @@ export class OrganizerService {
     }
 
     // Group by parent so each folder is reordered once (idempotent).
-    async reorderByParent(movePlan) {
+    // Child folders (if provided) always precede direct bookmarks inside a parent.
+    async reorderByParent(movePlan, childFoldersByParent = new Map()) {
         const byFolder = new Map();
         for (const { item, parentId } of movePlan) {
             if (!byFolder.has(parentId)) byFolder.set(parentId, []);
             byFolder.get(parentId).push(item.id);
         }
-        for (const [parentId, expectedIds] of byFolder) {
+        const parentIds = new Set([...childFoldersByParent.keys(), ...byFolder.keys()]);
+        for (const parentId of parentIds) {
             if (this.isCancelled) break;
-            await this.reorderFolder(parentId, expectedIds);
+            const leading = childFoldersByParent.get(parentId) || [];
+            const items = byFolder.get(parentId) || [];
+            await this.reorderFolder(parentId, [...leading, ...items]);
         }
     }
 
@@ -860,15 +894,20 @@ export class OrganizerService {
 
         // Sort month-year buckets chronologically
         const movePlan = [];
+        const bucketFolderIds = [];
         for (const bucketName of sortMonthYearBuckets(Array.from(bucketMap.keys()), isDesc)) {
             if (this.isCancelled) break;
             const bucketFolder = await findOrCreateFolder(rootFolder.id, bucketName);
+            if (bucketFolder?.id != null) bucketFolderIds.push(bucketFolder.id);
             for (const item of bucketMap.get(bucketName) || []) {
                 movePlan.push({ item, parentId: bucketFolder.id });
             }
         }
 
         await this.writeFlatPlan(movePlan, 'Finalizing chronological order...');
+        if (!this.isCancelled && rootFolder?.id && bucketFolderIds.length > 0) {
+            await this.reorderFolder(rootFolder.id, bucketFolderIds);
+        }
         return true;
     }
 
@@ -986,46 +1025,56 @@ export class OrganizerService {
             }
 
             if (inferenceMode) {
-                this.onProgress({
-                    status: 'error',
-                    message: `Could not infer categories from your bookmarks: ${err.message}`
-                });
-                throw err;
-            }
+                // Only retry on a smaller sample when the first attempt actually exceeded it.
+                const reducedLimit = Math.max(1, Math.floor(SCHEMA_SAMPLE_LIMIT / 2));
+                if (links.length > reducedLimit) {
+                    console.error('Inferred schema generation failed, retrying on smaller sample:', err);
+                    this.onProgress({ status: 'warning', message: `Schema generation failed: ${err.message}` });
+                    schema = await this.retrySchemaOnSmallerSample(links, true);
+                }
+                if (!schema) {
+                    if (this.isCancelled) return this.cancelled();
+                    this.onProgress({
+                        status: 'error',
+                        message: `Could not infer categories from your bookmarks: ${err.message}`
+                    });
+                    throw err;
+                }
+            } else {
+                console.error('Schema generation failed, falling back to curated default folders:', err);
+                this.onProgress({ status: 'warning', message: `Schema generation failed: ${err.message}` });
 
-            console.error('Schema generation failed, falling back to curated default folders:', err);
-            this.onProgress({ status: 'warning', message: `Schema generation failed: ${err.message}` });
+                // A schema-less run is what filed every bookmark under "General".
+                // Retry once on a smaller sample and the default granularity —
+                // a token ceiling or an over-ambitious structure is the common
+                // cause, and both ease off with less input.
+                schema = await this.retrySchemaOnSmallerSample(links);
 
-            // A schema-less run is what filed every bookmark under "General".
-            // Retry once on a smaller sample and the default granularity —
-            // a token ceiling or an over-ambitious structure is the common
-            // cause, and both ease off with less input.
-            schema = await this.retrySchemaOnSmallerSample(links);
+                if (!schema) {
+                    const { schema: fallback, curatedCount, carriedCount } = buildFallbackSchema(this.categories, err?.partialSchema);
+                    schema = fallback;
+                    usedFallback = true;
 
-            if (!schema) {
-                const { schema: fallback, curatedCount, carriedCount } = buildFallbackSchema(this.categories, err?.partialSchema);
-                schema = fallback;
-                usedFallback = true;
-
-                // `status` is a lifecycle signal in both consumers, not a
-                // log severity: 'error' would flip the panel to a terminal
-                // failure screen for the rest of a run that is still going,
-                // and jobRunner does not log it at all.
-                this.onProgress({
-                    status: 'warning',
-                    message: 'AI schema generation failed — used built-in default folders. Re-run for a structure tailored to your bookmarks.'
-                });
-                this.onProgress({
-                    status: 'warning',
-                    message: `Fallback structure: ${curatedCount} categor${curatedCount === 1 ? 'y' : 'ies'} from built-in defaults, ${carriedCount} salvaged from the AI response.`
-                });
-
-                const structureless = schema.categories.filter(c => c.sub_categories.length === 0).length;
-                if (structureless > 0) {
+                    // `status` is a lifecycle signal in both consumers, not a
+                    // log severity: 'error' would flip the panel to a terminal
+                    // failure screen for the rest of a run that is still going,
+                    // and jobRunner does not log it at all.
                     this.onProgress({
                         status: 'warning',
-                        message: `${structureless} custom categor${structureless === 1 ? 'y has' : 'ies have'} no built-in subfolders — those bookmarks will sit directly in the category folder.`
+                        message: 'AI schema generation failed — used built-in default folders. Re-run for a structure tailored to your bookmarks.'
                     });
+                    this.onProgress({
+                        status: 'warning',
+                        message: `Fallback structure: ${curatedCount} categor${curatedCount === 1 ? 'y' : 'ies'} from built-in defaults, ${carriedCount} salvaged from the AI response.`
+                    });
+
+                    const structureless = schema.categories.filter(c => c.sub_categories.length === 0).length;
+                    if (structureless > 0) {
+                        this.onProgress({
+                            status: 'warning',
+                            message: `${structureless} custom categor${structureless === 1 ? 'y has' : 'ies have'} no built-in subfolders — those bookmarks will sit directly in the category folder.`
+                        });
+                    }
                 }
             }
         }
@@ -1088,7 +1137,7 @@ export class OrganizerService {
                     batchData,
                     this.apiKey,
                     schema,
-                    this.model,
+                    this.classificationModel,
                     this.cleanTitles,
                     () => this.isCancelled,
                     ({ delayMs, isRateLimit, error }) => {
@@ -1134,8 +1183,9 @@ export class OrganizerService {
 
         if (this.isCancelled) return this.cancelled();
 
+        const compiledSchema = compileSchemaIndex(schema);
         return results.flat().filter(Boolean).map(item => {
-            const { category, sub_category, proposed } = normalizeClassificationForSchema(item, schema);
+            const { category, sub_category, proposed } = normalizeClassificationForSchema(item, schema, compiledSchema);
             return { ...item, category, sub_category, ...(proposed ? { proposed: true } : {}) };
         });
     }
@@ -1199,7 +1249,7 @@ export class OrganizerService {
                         indexes.map(index => classified[index]),
                         this.apiKey,
                         foldersByCategory,
-                        this.model,
+                        this.classificationModel,
                         () => this.isCancelled,
                         ({ delayMs, isRateLimit, error }) => this.onProgress({
                             status: 'warning',
@@ -1288,7 +1338,7 @@ export class OrganizerService {
                     const { key, names, chunk, label } = detailTasks[taskIdx];
                     try {
                         detailed[taskIdx] = retainDetailRunOrdinals(
-                            await classifyDetailBatch(chunk, this.apiKey, names, this.model,
+                            await classifyDetailBatch(chunk, this.apiKey, names, this.classificationModel,
                                 () => this.isCancelled,
                                 ({ delayMs, isRateLimit, error }) => this.onProgress({
                                     status: 'warning',
@@ -1398,9 +1448,19 @@ export class OrganizerService {
         }
         const rootFolder = await this.resolveRootFolder(labels);
 
-        const createdFolders = {}; // path key -> folder Object
-        const folderAt = async (path, parentId, title) =>
-            (createdFolders[path] ??= await findOrCreateFolder(parentId, title));
+        const createdFolders = new Map(); // path key -> folder Object (prototype-safe)
+        const folderAt = async (path, parentId, title) => {
+            if (!createdFolders.has(path)) {
+                createdFolders.set(path, await findOrCreateFolder(parentId, title));
+            }
+            return createdFolders.get(path);
+        };
+        const childFoldersByParent = new Map();
+        const recordChildFolder = (parentId, childId) => {
+            if (parentId == null || childId == null) return;
+            if (!childFoldersByParent.has(parentId)) childFoldersByParent.set(parentId, new Set());
+            childFoldersByParent.get(parentId).add(childId);
+        };
         const itemsWithParents = [];
 
         for (const item of finalResults) {
@@ -1414,12 +1474,14 @@ export class OrganizerService {
 
                 const subCategory = item.sub_category;
                 if (shouldCreateSubFolder(category, subCategory)) {
-                    const subFolder = await folderAt(`${category}/${subCategory}`, catFolder.id, subCategory);
+                    const subFolder = await folderAt(`${catFolder.id}\u0000${subCategory}`, catFolder.id, subCategory);
+                    recordChildFolder(catFolder.id, subFolder.id);
                     targetParentId = subFolder.id;
 
                     const detailCategory = item.detail_category;
                     if (shouldCreateDetailFolder(category, subCategory, detailCategory)) {
                         const detailFolder = await folderAt(`${subFolder.id}\u0000${detailCategory}`, subFolder.id, detailCategory);
+                        recordChildFolder(subFolder.id, detailFolder.id);
                         targetParentId = detailFolder.id;
                     }
                 }
@@ -1446,10 +1508,11 @@ export class OrganizerService {
             return this.cancelled(PARTIAL_CANCEL_MESSAGE);
         }
 
-        await this.reorderByParent(itemsWithParents);
+        const leadingByParent = new Map([...childFoldersByParent].map(([pid, ids]) => [pid, [...ids]]));
+        await this.reorderByParent(itemsWithParents, leadingByParent);
         // Reused folders retain their old positions until explicitly moved.
         const categoryIds = [...categoryRank.keys()]
-            .map(category => createdFolders[category]?.id)
+            .map(category => createdFolders.get(category)?.id)
             .filter(id => id != null);
         if (rootFolder?.id && categoryIds.length > 0) {
             await this.reorderFolder(rootFolder.id, categoryIds);

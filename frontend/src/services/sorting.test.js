@@ -141,4 +141,46 @@ describe('sortWithinFolders', () => {
         ]
         expect(titles(sortWithinFolders(list, { categoryRank: rank, schemaSortOrder: 'domain' }))).toEqual(['2', '1', '3'])
     })
+
+    it('domain: groups subdomains under registrable domain and pushes domain-less URLs to the bottom', () => {
+        const list = [
+            { title: 'Local', url: 'file:///Users/a/doc.pdf', category: 'Tech', sub_category: 'x' },
+            { title: 'API Docs', url: 'https://api.github.com/docs', category: 'Tech', sub_category: 'x' },
+            { title: 'Blank', url: 'about:blank', category: 'Tech', sub_category: 'x' },
+            { title: 'GitHub Root', url: 'https://github.com/user/repo', category: 'Tech', sub_category: 'x' },
+            { title: 'Docs', url: 'https://docs.github.com/en', category: 'Tech', sub_category: 'x' },
+            { title: 'UK Service API', url: 'https://api.v2.service.co.uk/test', category: 'Tech', sub_category: 'x' },
+            { title: 'UK Other', url: 'https://other.co.uk/home', category: 'Tech', sub_category: 'x' }
+        ]
+        expect(titles(sortWithinFolders(list, { categoryRank: rank, schemaSortOrder: 'domain' }))).toEqual([
+            'GitHub Root',
+            'API Docs',
+            'Docs',
+            'UK Other',
+            'UK Service API',
+            'Blank',
+            'Local'
+        ])
+    })
+
+    it('groups all non-folder sink sub_category and detail_category values together after real folders', () => {
+        const list = [
+            bm('Zebra', { category: 'Tech', sub_category: null }),
+            bm('Alpha', { category: 'Tech', sub_category: 'General' }),
+            bm('Beta', { category: 'Tech', sub_category: 'None' }),
+            bm('Real Tool', { category: 'Tech', sub_category: 'Tools', detail_category: 'Editors' }),
+            bm('Tool Zebra', { category: 'Tech', sub_category: 'Tools', detail_category: null }),
+            bm('Tool Alpha', { category: 'Tech', sub_category: 'Tools', detail_category: 'General' }),
+            bm('Echo', { category: 'Tech', sub_category: 'Tech' })
+        ]
+        expect(titles(sortWithinFolders(list, { categoryRank: rank, schemaSortOrder: 'alpha' }))).toEqual([
+            'Real Tool',
+            'Tool Alpha',
+            'Tool Zebra',
+            'Alpha',
+            'Beta',
+            'Echo',
+            'Zebra'
+        ])
+    })
 })

@@ -203,12 +203,18 @@ function summarizeApiError(response, errorText) {
 }
 
 // What to call a retried failure in the log: the HTTP status when there is one,
-// an unusable answer when the model replied badly, otherwise the network.
+// a timeout when the request aborted for taking too long, an unusable answer
+// when the model replied badly, otherwise the network.
 export function retryCause(error) {
     const status = error?.statusCode;
     if (status) {
         const label = STATUS_LABELS[status] || 'request failed';
         return `${label.charAt(0).toUpperCase()}${label.slice(1)} (HTTP ${status})`;
+    }
+    const name = (error?.name || '').toLowerCase();
+    const message = (error?.message || '').toLowerCase();
+    if (name === 'aborterror' || name === 'timeouterror' || message.includes('timeout')) {
+        return 'Request timed out';
     }
     return error?.retryable ? 'Unusable response from the AI' : 'Network issue';
 }
@@ -315,8 +321,24 @@ export function detectProvider(apiKey) {
     return key && !key.startsWith('sk-') ? 'gemini' : 'openrouter';
 }
 
-// Model ids in the UI are OpenRouter-namespaced ("google/gemini-4-hydrogen").
-// The native Gemini API wants the bare id ("gemini-4-hydrogen").
+export const BULK_CLASSIFICATION_MODEL = 'google/gemini-3.5-flash-lite';
+
+/**
+ * Routes bulk classification and census calls for heavy Hydrogen models to
+ * Flash Lite while keeping taxonomy/schema design on Hydrogen.
+ *
+ * Contract:
+ * - Returns `BULK_CLASSIFICATION_MODEL` when `model` matches `/hydrogen/i`.
+ * - Returns `model` unchanged otherwise.
+ */
+export function classificationModelFor(model) {
+    return typeof model === 'string' && /hydrogen/i.test(model)
+        ? BULK_CLASSIFICATION_MODEL
+        : model;
+}
+
+// Model ids in the UI are OpenRouter-namespaced ("google/gemini-3.5-flash-lite").
+// The native Gemini API wants the bare id ("gemini-3.5-flash-lite").
 export function geminiModelId(model) {
     const bare = model.replace(/^google\//, '');
     // Google AI Studio deprecated gemini-2.5-pro for new users in favor of gemini-3.1-pro-preview
@@ -366,8 +388,8 @@ function parseGeminiResponse(data, { salvageTruncated = false } = {}) {
 // parsed JSON object. Throws errors tagged with statusCode/retryable so the
 // shared withRetry wrapper can decide whether to back off and try again.
 const REQUEST_TIMEOUT_MS = 30000;
-// Schema calls emit up to SCHEMA_MAX_TOKENS on slower models; a 30s abort retries then degrades to the built-in schema.
-export const SCHEMA_REQUEST_TIMEOUT_MS = 90000;
+// Schema calls emit up to SCHEMA_MAX_TOKENS on slower models; give them 3 minutes before aborting and retrying.
+export const SCHEMA_REQUEST_TIMEOUT_MS = 180000;
 
 async function fetchWithTimeout(url, options = {}, isCancelled = null, timeoutMs = REQUEST_TIMEOUT_MS) {
     const controller = new AbortController();
@@ -681,7 +703,7 @@ export function categorySubfolderPlan(shares, bookmarkCount, subfolderTarget) {
 // output, so the cost is a few hundred tokens regardless of collection size.
 // Returns { names, shares } with shares summing to 1, or null when the
 // census cannot be trusted — callers then fall back to uniform shares.
-export async function censusShares(sample, categories, apiKey, model = "google/gemini-4-hydrogen", isCancelled = null, onRetry = null) {
+export async function censusShares(sample, categories, apiKey, model = "google/gemini-3.5-flash-lite", isCancelled = null, onRetry = null) {
     const names = dedupeCategoryNames(categories);
     if (names.length <= 1 || !Array.isArray(sample) || sample.length === 0) return null;
 
@@ -1009,7 +1031,7 @@ const requestSchema = (prompt, apiKey, model, isCancelled, onRetry) => withRetry
     onRetry
 );
 
-export async function generateSchema(bookmarks, apiKey, baseCategories, model = "google/gemini-4-hydrogen", subfolderTarget = "medium", isCancelled = null, onRetry = null, sampleLimit = SCHEMA_SAMPLE_LIMIT) {
+export async function generateSchema(bookmarks, apiKey, baseCategories, model = "google/gemini-3.5-flash-lite", subfolderTarget = "medium", isCancelled = null, onRetry = null, sampleLimit = SCHEMA_SAMPLE_LIMIT) {
     // Measure how the collection actually distributes across the selected
     // categories before asking for structure. A category holding half the
     // collection cannot carry the same folder budget as one holding a
@@ -1020,7 +1042,7 @@ export async function generateSchema(bookmarks, apiKey, baseCategories, model = 
     const schemaSource = sampleForSchema(bookmarks, sampleLimit);
     const names = dedupeCategoryNames(baseCategories);
     const census = names.length > 1
-        ? await censusShares(schemaSource, names, apiKey, model, isCancelled, onRetry)
+        ? await censusShares(schemaSource, names, apiKey, classificationModelFor(model), isCancelled, onRetry)
         : null;
     const shares = census
         ? census.shares
@@ -1065,7 +1087,7 @@ export async function generateSchema(bookmarks, apiKey, baseCategories, model = 
 export async function generateInferredSchema(
     bookmarks,
     apiKey,
-    model = 'google/gemini-4-hydrogen',
+    model = 'google/gemini-3.5-flash-lite',
     subfolderTarget = 'medium',
     isCancelled = null,
     onRetry = null,
@@ -1324,7 +1346,7 @@ function detailCancellationError() {
 export async function generateDetailSchemas(
     groups,
     apiKey,
-    model = 'google/gemini-4-hydrogen',
+    model = 'google/gemini-3.5-flash-lite',
     isCancelled = null,
     onRetry = null
 ) {
@@ -1404,29 +1426,46 @@ export function fallbackCategoryForSchema(schema) {
     return category?.name || 'Other';
 }
 
+/**
+ * Precompiles a two-level schema into O(1) lookup tables for batch classification.
+ *
+ * Contract:
+ * - Returns `{ fallbackCategory, categories, subOwners }` so per-bookmark
+ *   normalization avoids rebuilding Maps on every item.
+ */
+export function compileSchemaIndex(schema) {
+    const approvedCategories = (Array.isArray(schema?.categories) ? schema.categories : [])
+        .filter(c => typeof c?.name === 'string' && c.name.trim());
+    const fallbackCategory = fallbackCategoryForSchema(schema);
+    const categories = new Map();
+    for (const c of approvedCategories) {
+        const subs = new Map();
+        for (const s of Array.isArray(c.sub_categories) ? c.sub_categories : []) {
+            if (typeof s === 'string' && s.trim()) subs.set(canonicalKey(s), s);
+        }
+        categories.set(c.name.trim().toLowerCase(), { name: c.name, subs });
+    }
+    const subOwners = new Map();
+    for (const [catKey, { subs }] of categories) {
+        for (const subKey of subs.keys()) {
+            if (!subOwners.has(subKey)) subOwners.set(subKey, new Set());
+            subOwners.get(subKey).add(catKey);
+        }
+    }
+    return { fallbackCategory, categories, subOwners };
+}
+
 // Resolve an AI classification against the approved two-level schema. A
 // subcategory already owned by another category is not a new proposal: it is
 // an invalid category/subcategory pair and belongs in the selected category's
 // General bucket instead. Truly new names remain proposals for reconciliation.
-export function normalizeClassificationForSchema(entry, schema) {
-    const approvedCategories = (Array.isArray(schema?.categories) ? schema.categories : [])
-        .filter(c => typeof c?.name === 'string' && c.name.trim());
-    const fallbackCategory = fallbackCategoryForSchema(schema);
-    const schemaCategories = new Map(
-        approvedCategories.map(c => [
-            c.name.trim().toLowerCase(),
-            {
-                name: c.name,
-                subs: new Map((Array.isArray(c.sub_categories) ? c.sub_categories : [])
-                    .filter(s => typeof s === 'string' && s.trim())
-                    .map(s => [canonicalKey(s), s]))
-            }
-        ])
-    );
+export function normalizeClassificationForSchema(entry, schema, compiled = null) {
+    const { fallbackCategory, categories, subOwners } = compiled || compileSchemaIndex(schema);
 
     const rawCategory = typeof entry?.category === 'string' ? entry.category.trim() : '';
     const rawSub = typeof entry?.sub_category === 'string' ? entry.sub_category.trim() : '';
-    const known = schemaCategories.get(rawCategory.toLowerCase());
+    const catKey = rawCategory.toLowerCase();
+    const known = categories.get(catKey);
     if (!known) return { category: fallbackCategory, sub_category: 'General', proposed: false };
     if (!rawSub) return { category: known.name, sub_category: 'General', proposed: false };
 
@@ -1434,25 +1473,36 @@ export function normalizeClassificationForSchema(entry, schema) {
     const approvedSub = known.subs.get(subKey);
     if (approvedSub) return { category: known.name, sub_category: approvedSub, proposed: false };
 
-    const belongsToAnotherCategory = [...schemaCategories.values()]
-        .some(candidate => candidate !== known && candidate.subs.has(subKey));
-    if (belongsToAnotherCategory) return { category: known.name, sub_category: 'General', proposed: false };
+    const owners = subOwners.get(subKey);
+    if (owners && (owners.size > 1 || !owners.has(catKey))) {
+        return { category: known.name, sub_category: 'General', proposed: false };
+    }
 
     return { category: known.name, sub_category: rawSub, proposed: rawSub.toLowerCase() !== 'general' };
 }
 
-// Resolve a third-level classification only against the names approved for its
-// exact parent pair. Unknown values are deliberately cleared, never proposed.
-export function normalizeDetailClassification(entry, detailSchema) {
+function compileDetailIndex(detailSchema) {
     const names = Array.isArray(detailSchema) ? detailSchema
         : (detailSchema?.detail_categories || detailSchema?.detailCategories || detailSchema?.details || []);
-    const approved = new Map(names.filter(name => typeof name === 'string' && name.trim())
-        .map(name => [canonicalKey(name), name.trim().replace(/\s+/g, ' ')]));
+    const approved = new Map();
+    for (const name of names) {
+        if (typeof name === 'string' && name.trim()) {
+            approved.set(canonicalKey(name), name.trim().replace(/\s+/g, ' '));
+        }
+    }
+    return approved;
+}
+
+// Resolve a third-level classification only against the names approved for its
+// exact parent pair. Unknown values are deliberately cleared, never proposed.
+export function normalizeDetailClassification(entry, detailSchema, compiledApproved = null) {
     if (typeof entry?.detail_category !== 'string') return null;
+    const approved = compiledApproved || compileDetailIndex(detailSchema);
     return approved.get(canonicalKey(entry.detail_category.trim())) || null;
 }
 
-export async function classifyDetailBatch(bookmarks, apiKey, detailSchema, model = "google/gemini-4-hydrogen", isCancelled = null, onRetry = null) {
+export async function classifyDetailBatch(bookmarks, apiKey, detailSchema, model = "google/gemini-3.5-flash-lite", isCancelled = null, onRetry = null) {
+    const compiledApproved = compileDetailIndex(detailSchema);
     const prompt = `
     Classify each bookmark into one approved detail folder for this exact parent category/subcategory.
     APPROVED DETAIL NAMES: ${JSON.stringify(detailSchema)}
@@ -1465,14 +1515,23 @@ export async function classifyDetailBatch(bookmarks, apiKey, detailSchema, model
         const parsed = await callModel(apiKey, model, 'You are a precise JSON classification engine. Output only valid JSON.', prompt, { temperature: 0.1, maxTokens: 4000 }, isCancelled);
         const byIndex = new Map((parsed.classified || []).filter(e => Number.isInteger(e?.i) && e.i >= 0 && e.i < bookmarks.length)
             .map(e => [e.i, e]));
-        return bookmarks.map((bookmark, i) => ({ ...bookmark, detail_category: normalizeDetailClassification(byIndex.get(i), detailSchema) }));
+        return bookmarks.map((bookmark, i) => ({ ...bookmark, detail_category: normalizeDetailClassification(byIndex.get(i), detailSchema, compiledApproved) }));
     }, 5, 1500, isCancelled, onRetry);
 }
 
 // Second chance for bookmarks filed directly under their category. Each one is
 // offered only the folders that survived reconciliation for its own category;
 // anything the model cannot place with an approved name stays where it was.
-export async function classifyRehomeBatch(bookmarks, apiKey, foldersByCategory, model = "google/gemini-4-hydrogen", isCancelled = null, onRetry = null) {
+export async function classifyRehomeBatch(bookmarks, apiKey, foldersByCategory, model = "google/gemini-3.5-flash-lite", isCancelled = null, onRetry = null) {
+    const approvedByCategory = new Map();
+    for (const [category, names] of Object.entries(foldersByCategory || {})) {
+        const map = new Map();
+        for (const name of Array.isArray(names) ? names : []) {
+            const key = canonicalKey(name);
+            if (!map.has(key)) map.set(key, name);
+        }
+        approvedByCategory.set(category, map);
+    }
     const prompt = `
     These bookmarks were filed directly under their category folder because no subfolder was a clear fit. Look again and re-file each one into the closest existing subfolder of ITS OWN category.
     APPROVED SUBFOLDERS BY CATEGORY: ${JSON.stringify(foldersByCategory)}
@@ -1487,14 +1546,15 @@ export async function classifyRehomeBatch(bookmarks, apiKey, foldersByCategory, 
             .map(e => [e.i, e]));
         return bookmarks.map((bookmark, i) => {
             const entry = byIndex.get(i);
-            const approved = (foldersByCategory[bookmark.category] || []).find(name =>
-                typeof entry?.sub_category === 'string' && canonicalKey(name) === canonicalKey(entry.sub_category));
+            const approved = typeof entry?.sub_category === 'string'
+                ? approvedByCategory.get(bookmark.category)?.get(canonicalKey(entry.sub_category))
+                : undefined;
             return approved ? { ...bookmark, sub_category: approved } : bookmark;
         });
     }, 5, 1500, isCancelled, onRetry);
 }
 
-export async function classifyBatch(bookmarks, apiKey, schema, model = "google/gemini-4-hydrogen", cleanTitles = false, isCancelled = null, onRetry = null) {
+export async function classifyBatch(bookmarks, apiKey, schema, model = "google/gemini-3.5-flash-lite", cleanTitles = false, isCancelled = null, onRetry = null) {
     const titleInstruction = cleanTitles
         ? `\n    7. Title cleanup: If clean_title is requested, provide a cleaned, human-readable title in the 'clean_title' field for each bookmark (strip site prefixes/suffixes like 'Login |', '- Wikipedia', query noise, or convert raw URL titles into clean titles). If the existing title is already clean, keep it as is.`
         : '';
@@ -1540,10 +1600,11 @@ export async function classifyBatch(bookmarks, apiKey, schema, model = "google/g
             }
         }
 
+        const compiledSchema = compileSchemaIndex(schema);
         const result = bookmarks.map((b, i) => {
             const entry = byIndex.get(i);
             const hasCleanTitle = cleanTitles && typeof entry?.clean_title === 'string' && entry.clean_title.trim().length > 0;
-            const { category, sub_category, proposed } = normalizeClassificationForSchema(entry, schema);
+            const { category, sub_category, proposed } = normalizeClassificationForSchema(entry, schema, compiledSchema);
 
             return {
                 ...b,

@@ -96,21 +96,21 @@ describe('Organizer Component UI Tests', () => {
         expect(global.chrome.storage.local.set).toHaveBeenCalledWith({ selectedModel: 'google/gemini-3.5-flash-lite' })
     })
 
-    it('offers exactly three models and defaults to 4 Hydrogen', () => {
+    it('offers exactly three models and defaults to 3.5 Flash Lite', () => {
         render(<Organizer />)
 
         const group = screen.getByRole('group', { name: 'AI model' })
         expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual([
             '3.5 Flash Lite(Fast)', '3.8 Flash(Balanced)', '4 Hydrogen(Best)'
         ])
-        expect(within(group).getByRole('button', { name: /4 Hydrogen/ }).getAttribute('aria-pressed')).toBe('true')
+        expect(within(group).getByRole('button', { name: /3\.5 Flash Lite/ }).getAttribute('aria-pressed')).toBe('true')
     })
 
     it.each([
         ['google/gemini-3.1-flash-lite', '3.5 Flash Lite'],
         ['google/gemini-3.1-pro-preview', '4 Hydrogen'],
         ['google/gemini-4-hydrogen', '4 Hydrogen'],
-        ['not-a-model', '4 Hydrogen'],
+        ['not-a-model', '3.5 Flash Lite'],
         ['google/gemini-3.5-flash-lite', '3.5 Flash Lite'],
     ])('maps stored model %s to %s', (stored, label) => {
         localStorage.setItem('selectedModel', stored)
@@ -403,8 +403,15 @@ describe('Organizer Component UI Tests', () => {
         })
     })
 
-    it('allows toggling flat date sort (0 AI tokens) which makes API key optional', () => {
+    it('hides API key, model selection, and AI options when Sort without AI is active', () => {
+        localStorage.setItem('apiKey', 'AQ.test-key')
+        localStorage.setItem('cleanTitles', 'true')
         render(<Organizer />)
+
+        expect(screen.getByText(/Google Gemini API key saved/i)).toBeDefined()
+        expect(screen.getByText('Select AI Model')).toBeDefined()
+        expect(screen.getByText('Clean Titles with AI')).toBeDefined()
+        expect(screen.getByText(/Dedupe · AI titles/i)).toBeDefined()
 
         const flatToggle = screen.getByRole('switch', { name: /Sort without AI - Flat list/i })
         expect(flatToggle.getAttribute('aria-checked')).toBe('false')
@@ -414,8 +421,46 @@ describe('Organizer Component UI Tests', () => {
         })
         expect(flatToggle.getAttribute('aria-checked')).toBe('true')
 
-        expect(screen.getByText(/Optional for flat sorting/i)).toBeDefined()
+        expect(screen.queryByText(/Google Gemini API key saved/i)).toBeNull()
+        expect(screen.queryByLabelText(/API Key/i)).toBeNull()
+        expect(screen.queryByText('Select AI Model')).toBeNull()
+        expect(screen.queryByRole('group', { name: 'AI model' })).toBeNull()
+        expect(screen.queryByText('Clean Titles with AI')).toBeNull()
+        expect(screen.queryByText(/AI titles/i)).toBeNull()
         expect(screen.getByText('Newest bookmarks at the top')).toBeDefined()
+
+        act(() => {
+            fireEvent.click(screen.getByRole('button', { name: 'Organize with AI' }))
+        })
+        expect(screen.getByText(/Google Gemini API key saved/i)).toBeDefined()
+        expect(screen.getByText('Select AI Model')).toBeDefined()
+        expect(screen.getByText('Clean Titles with AI')).toBeDefined()
+        expect(screen.getByText(/Dedupe · AI titles/i)).toBeDefined()
+    })
+
+    it('runs Sort without AI without an API key or title cleaning even if cleanTitles was saved', async () => {
+        localStorage.setItem('cleanTitles', 'true')
+        OrganizerService.mockImplementation(function () {
+            this.stats = { total: 1, duplicatesRemoved: 0, isFlat: true, dateSortOrder: 'desc' }
+            this.start = vi.fn(async () => [{ title: 'Item 1', url: 'https://example.com' }])
+            this.cancel = vi.fn()
+            this.isCancelled = false
+        })
+
+        render(<Organizer />)
+
+        act(() => {
+            fireEvent.click(screen.getByRole('switch', { name: /Sort without AI - Flat list/i }))
+        })
+        expect(screen.queryByLabelText(/API Key/i)).toBeNull()
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: /Sort My Bookmarks by Date/i }))
+        })
+
+        expect(screen.queryByText(/Please enter your Google Gemini/i)).toBeNull()
+        expect(OrganizerService).toHaveBeenCalled()
+        expect(OrganizerService.mock.calls[0][7]).toBe(false)
     })
 
     it('switches between AI and flat sort from the mode switch', () => {
@@ -2035,11 +2080,15 @@ describe('Input Bookmarks card', () => {
 
     it('renders the cached input as a card with Download, Re-organize, Remove', async () => {
         chromeWith({})
-        inputService.getInputBookmarkMeta.mockResolvedValue(cachedMeta)
+        inputService.getInputBookmarkMeta.mockResolvedValue({ ...cachedMeta, dateSpan: '6/6/2026 – 11/9/2026' })
         const { container, getByText } = render(<Organizer />)
         await waitFor(() => expect(container.querySelector('.input-bookmarks-card')).not.toBeNull())
         expect(container.querySelector('.input-bookmarks-card').textContent).toContain('b.html')
-        expect(container.querySelector('.input-bookmarks-card').textContent).toContain('3,462')
+        const bullets = [...container.querySelectorAll('.input-file-meta > li')].map(li => li.textContent)
+        expect(bullets).toHaveLength(3)
+        expect(bullets[0]).toBe('3,462 bookmarks')
+        expect(bullets[1]).toBe('Dates 6/6/2026 – 11/9/2026')
+        expect(bullets[2]).toMatch(/^Saved /)
         expect(getByText('Download')).toBeTruthy()
         expect(getByText('Re-organize')).toBeTruthy()
         expect(getByText('Remove')).toBeTruthy()
@@ -2769,5 +2818,95 @@ describe('Review folders (two-phase)', () => {
             await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Cancel/i })) })
             expect(answers[1]).toEqual({ decision: 'cancel' })
         })
+    })
+})
+
+describe('Live progress bar & ETA', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        vi.clearAllMocks()
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date('2026-12-07T12:00:00Z'))
+    })
+
+    afterEach(() => {
+        cleanup()
+        vi.useRealTimers()
+        delete global.chrome
+    })
+
+    it('shows Estimating initially, computes live countdown once progress advances, and pauses on review', async () => {
+        localStorage.setItem('apiKey', 'sk-or-test-eta')
+        const listeners = []
+        const mockPort = {
+            postMessage: vi.fn((msg) => {
+                if (msg?.type === 'START_JOB') listeners.forEach((fn) => fn({ type: 'JOB_ACK', payload: {} }))
+            }),
+            onMessage: { addListener: vi.fn((fn) => listeners.push(fn)), removeListener: vi.fn() },
+            onDisconnect: { addListener: vi.fn() },
+            disconnect: vi.fn()
+        }
+        global.chrome = {
+            runtime: { connect: vi.fn(() => mockPort) },
+            storage: {
+                local: { get: vi.fn((keys, cb) => cb({})), set: vi.fn(), remove: vi.fn() },
+                session: { get: vi.fn((keys, cb) => cb({})), set: vi.fn() }
+            }
+        }
+
+        render(<Organizer />)
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: /Organize My Bookmarks/i }))
+            await Promise.resolve()
+        })
+
+        const startedAt = Date.now()
+
+        // 5% initial schema milestone still shows Estimating...
+        act(() => {
+            listeners.forEach((fn) => fn({
+                type: 'STATUS_UPDATE',
+                payload: { id: 'job_eta', status: 'processing', progress: 5, startedAt, pausedMs: 0, logs: [] }
+            }))
+        })
+        expect(screen.getByText('Estimating…')).toBeDefined()
+        const bar = screen.getByRole('progressbar', { name: 'Run progress' })
+        expect(bar.getAttribute('aria-valuenow')).toBe('5')
+        expect(bar.classList.contains('is-paused')).toBe(false)
+
+        // Advance 20s and report 50% -> ~20s left
+        act(() => {
+            vi.advanceTimersByTime(20000)
+            listeners.forEach((fn) => fn({
+                type: 'STATUS_UPDATE',
+                payload: { id: 'job_eta', status: 'processing', progress: 50, startedAt, pausedMs: 0, logs: [] }
+            }))
+        })
+        expect(screen.getByText('~20s left')).toBeDefined()
+        expect(bar.getAttribute('aria-valuenow')).toBe('50')
+
+        // 1s later the live countdown ticks down
+        act(() => { vi.advanceTimersByTime(1000) })
+        expect(screen.getByText('~19s left')).toBeDefined()
+
+        // Waiting for review pauses ETA and the progress bar animation
+        act(() => {
+            listeners.forEach((fn) => fn({
+                type: 'STATUS_UPDATE',
+                payload: {
+                    id: 'job_eta',
+                    status: 'processing',
+                    progress: 50,
+                    startedAt,
+                    pausedMs: 0,
+                    reviewStartedAt: Date.now(),
+                    plan: { categories: [{ name: 'Tech', sub_categories: ['Code'] }] },
+                    logs: []
+                }
+            }))
+        })
+        expect(screen.getByText('Paused')).toBeDefined()
+        expect(bar.classList.contains('is-paused')).toBe(true)
     })
 })
