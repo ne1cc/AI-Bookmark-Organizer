@@ -404,8 +404,15 @@ describe('Organizer Component UI Tests', () => {
         })
     })
 
-    it('allows toggling flat date sort (0 AI tokens) which makes API key optional', () => {
+    it('hides API key, model selection, and AI options when Sort without AI is active', () => {
+        localStorage.setItem('apiKey', 'AQ.test-key')
+        localStorage.setItem('cleanTitles', 'true')
         render(<Organizer />)
+
+        expect(screen.getByText(/Google Gemini API key saved/i)).toBeDefined()
+        expect(screen.getByText('Select AI Model')).toBeDefined()
+        expect(screen.getByText('Clean Titles with AI')).toBeDefined()
+        expect(screen.getByText(/Dedupe · AI titles/i)).toBeDefined()
 
         const flatToggle = screen.getByRole('switch', { name: /Sort without AI - Flat list/i })
         expect(flatToggle.getAttribute('aria-checked')).toBe('false')
@@ -415,8 +422,46 @@ describe('Organizer Component UI Tests', () => {
         })
         expect(flatToggle.getAttribute('aria-checked')).toBe('true')
 
-        expect(screen.getByText(/Optional for flat sorting/i)).toBeDefined()
+        expect(screen.queryByText(/Google Gemini API key saved/i)).toBeNull()
+        expect(screen.queryByLabelText(/API Key/i)).toBeNull()
+        expect(screen.queryByText('Select AI Model')).toBeNull()
+        expect(screen.queryByRole('group', { name: 'AI model' })).toBeNull()
+        expect(screen.queryByText('Clean Titles with AI')).toBeNull()
+        expect(screen.queryByText(/AI titles/i)).toBeNull()
         expect(screen.getByText('Newest bookmarks at the top')).toBeDefined()
+
+        act(() => {
+            fireEvent.click(screen.getByRole('button', { name: 'Organize with AI' }))
+        })
+        expect(screen.getByText(/Google Gemini API key saved/i)).toBeDefined()
+        expect(screen.getByText('Select AI Model')).toBeDefined()
+        expect(screen.getByText('Clean Titles with AI')).toBeDefined()
+        expect(screen.getByText(/Dedupe · AI titles/i)).toBeDefined()
+    })
+
+    it('runs Sort without AI without an API key or title cleaning even if cleanTitles was saved', async () => {
+        localStorage.setItem('cleanTitles', 'true')
+        OrganizerService.mockImplementation(function () {
+            this.stats = { total: 1, duplicatesRemoved: 0, isFlat: true, dateSortOrder: 'desc' }
+            this.start = vi.fn(async () => [{ title: 'Item 1', url: 'https://example.com' }])
+            this.cancel = vi.fn()
+            this.isCancelled = false
+        })
+
+        render(<Organizer />)
+
+        act(() => {
+            fireEvent.click(screen.getByRole('switch', { name: /Sort without AI - Flat list/i }))
+        })
+        expect(screen.queryByLabelText(/API Key/i)).toBeNull()
+
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: /Sort My Bookmarks by Date/i }))
+        })
+
+        expect(screen.queryByText(/Please enter your Google Gemini/i)).toBeNull()
+        expect(OrganizerService).toHaveBeenCalled()
+        expect(OrganizerService.mock.calls[0][7]).toBe(false)
     })
 
     it('switches between AI and flat sort from the mode switch', () => {
