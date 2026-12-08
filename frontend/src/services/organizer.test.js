@@ -133,6 +133,16 @@ describe('buildUrlIndex and dedupeFromIndex', () => {
         expect(buildUrlIndex(ff).get('https://a.com').map(g => g.id)).toEqual(['toolbar_a', 'toolbar_b'])
     })
 
+    it('keeps the oldest dated copy over undated (0 or missing dateAdded) duplicates', () => {
+        const mixed = [
+            { id: '1', url: 'https://a.com', dateAdded: 0 },
+            { id: '2', url: 'https://a.com' },
+            { id: '3', url: 'https://a.com', dateAdded: 1700000000000 },
+            { id: '4', url: 'https://a.com', dateAdded: 1500000000000 }
+        ]
+        expect(buildUrlIndex(mixed).get('https://a.com').map(g => g.id)).toEqual(['4', '3', '1', '2'])
+    })
+
     it('keeps the group head as survivor and dooms the rest', () => {
         const { survivors, doomed, duplicatesRemoved } = dedupeFromIndex(links, buildUrlIndex(links))
         expect(survivors.map(l => l.id)).toEqual(['9', '20'])
@@ -304,6 +314,10 @@ describe('filterReachableBookmarks', () => {
 })
 
 describe('OrganizerService adaptive batch sizes', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
     it('uses larger batch sizes up to 50 for faster processing with Flash models', () => {
         const service = createOrganizerService('test-key', [], () => {}, 'google/gemini-3.8-flash')
 
@@ -312,9 +326,51 @@ describe('OrganizerService adaptive batch sizes', () => {
         expect(service.calculateAdaptiveBatchSize(600)).toBe(50)
     })
 
-    it('uses smaller batches for the heavy Hydrogen model', () => {
-        const service = createOrganizerService('test-key', [], () => {}, 'google/gemini-4-hydrogen')
-        expect(service.calculateAdaptiveBatchSize(600)).toBe(40)
+    it('uses smaller batches for non-routed Pro models and full Flash batches for routed Hydrogen', () => {
+        const proService = createOrganizerService('test-key', [], () => {}, 'google/gemini-3.1-pro-preview')
+        expect(proService.calculateAdaptiveBatchSize(600)).toBe(40)
+
+        const hydrogenService = createOrganizerService('test-key', [], () => {}, 'google/gemini-4-hydrogen')
+        expect(hydrogenService.calculateAdaptiveBatchSize(600)).toBe(50)
+    })
+
+    it('routes Hydrogen taxonomy calls to 4 Hydrogen and bulk classification/rehome/detail/census calls to 3.5 Flash Lite', async () => {
+        const bookmarks = Array.from({ length: 8 }, (_, i) => ({
+            title: `Link ${i}`,
+            url: `https://example.com/${i}`
+        }))
+        const schemaSpy = vi.spyOn(ai, 'generateSchema').mockResolvedValue({
+            categories: [
+                { name: 'Tech', sub_categories: ['Tools'] },
+                { name: 'Finance', sub_categories: [] }
+            ]
+        })
+        const classifySpy = vi.spyOn(ai, 'classifyBatch').mockImplementation(async (batch) =>
+            batch.map((b, i) => ({
+                ...b,
+                category: 'Tech',
+                sub_category: i < 6 ? 'Tools' : 'General'
+            }))
+        )
+        const rehomeSpy = vi.spyOn(ai, 'classifyRehomeBatch').mockImplementation(async (batch) =>
+            batch.map(b => ({ ...b, sub_category: 'Tools' }))
+        )
+        const detailSchemaSpy = vi.spyOn(ai, 'generateDetailSchemas').mockResolvedValue(
+            new Map([['tech\u0000tools', ['Editors', 'Terminals']]])
+        )
+        const detailClassifySpy = vi.spyOn(ai, 'classifyDetailBatch').mockImplementation(async (batch) =>
+            batch.map((b, i) => ({ ...b, detail_category: i % 2 ? 'Terminals' : 'Editors' }))
+        )
+        vi.spyOn(bookmarksExport, 'downloadBookmarks').mockImplementation(() => {})
+
+        const service = createOrganizerService('test-key', ['Tech', 'Finance'], () => {}, 'google/gemini-4-hydrogen')
+        await service.start(bookmarks)
+
+        expect(schemaSpy.mock.calls[0][3]).toBe('google/gemini-4-hydrogen')
+        expect(detailSchemaSpy.mock.calls[0][2]).toBe('google/gemini-4-hydrogen')
+        expect(classifySpy.mock.calls[0][3]).toBe('google/gemini-3.5-flash-lite')
+        expect(rehomeSpy.mock.calls[0][3]).toBe('google/gemini-3.5-flash-lite')
+        expect(detailClassifySpy.mock.calls[0][3]).toBe('google/gemini-3.5-flash-lite')
     })
 })
 
@@ -2302,6 +2358,35 @@ describe('OrganizerService inferred category runs', () => {
         })
     })
 
+    it('retries inferred schema generation on a smaller sample when a large collection fails once', async () => {
+        vi.clearAllMocks()
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const inferred = {
+            categories: [{ name: 'Engineering', sub_categories: ['Frontend'] }]
+        }
+        const inferSpy = vi.spyOn(ai, 'generateInferredSchema')
+            .mockRejectedValueOnce(new Error('request timeout'))
+            .mockResolvedValueOnce(inferred)
+        const classify = vi.spyOn(ai, 'classifyBatch').mockImplementation(async (batch) =>
+            batch.map(b => ({ ...b, category: 'Engineering', sub_category: 'Frontend' }))
+        )
+        const links = Array.from({ length: 600 }, (_, i) => ({
+            title: `Bookmark ${i}`,
+            url: `https://example.com/${i}`
+        }))
+        const service = createOrganizerService(
+            'test-key', [], vi.fn(), undefined, undefined, undefined,
+            undefined, undefined, false, undefined, undefined, true
+        )
+
+        const results = await service.start(links)
+
+        expect(inferSpy).toHaveBeenCalledTimes(2)
+        expect(inferSpy.mock.calls[1][6]).toBe(500)
+        expect(classify).toHaveBeenCalled()
+        expect(results).toHaveLength(600)
+    })
+
     it('keeps selected categories authoritative in manual mode', async () => {
         vi.clearAllMocks()
         const generated = vi.spyOn(ai, 'generateSchema').mockResolvedValue({
@@ -3138,6 +3223,100 @@ describe('Phase B reorder pass and idempotency', () => {
 
         expect(store.ops.slice(opsAfterFirst)).toEqual([]) // zero ops on the second run
     })
+
+    it('does not shift subsequent items when an earlier expected id is missing from the folder', async () => {
+        const store = new FakeBookmarkStore()
+        store.addFolder('2', 'f1', 'Folder')
+        store.addUrl('f1', '12', 'https://c.com', 'C', 1700000000000)
+        store.addUrl('f1', '10', 'https://a.com', 'A', 1500000000000)
+        store.addUrl('f1', '11', 'https://b.com', 'B', 1600000000000)
+        wireStore(store)
+
+        const service = createOrganizerService('test-key', ['Tech'], () => {})
+        await service.reorderFolder('f1', ['missing-id', '10', '11', '12'])
+
+        expect((await store.childrenOf('f1')).map(c => c.id)).toEqual(['10', '11', '12'])
+    })
+
+    it('reorders reused subfolders and places subfolders before direct General bookmarks', async () => {
+        const store = new FakeBookmarkStore()
+        const rootTitle = `[AI Categorized - Alphabetical] Bookmarks-${new Date().toISOString().slice(0, 10)}`
+        const root = store.addFolder('2', 'root-1', rootTitle)
+        // Pre-existing folders in reverse alphabetical order
+        const zeta = store.addFolder(root.id, 'cat-tech', 'Tech')
+        const zetaSub = store.addFolder(zeta.id, 'sub-zeta', 'Zeta')
+        store.addFolder(zeta.id, 'sub-alpha', 'Alpha')
+        for (let i = 0; i < 3; i++) {
+            store.addUrl('1', `1${i}`, `https://alpha.example/${i}`, `Alpha ${i}`, 1500000000000 + i)
+            store.addUrl('1', `2${i}`, `https://zeta.example/${i}`, `Zeta ${i}`, 1600000000000 + i)
+        }
+        store.addUrl('1', '30', 'https://loose.example', 'Loose Item', 1700000000000)
+
+        vi.spyOn(bookmarksService, 'getBookmarks').mockResolvedValue(store.rootTree())
+        vi.spyOn(ai, 'generateSchema').mockResolvedValue({ categories: [{ name: 'Tech', sub_categories: ['Alpha', 'Zeta'] }] })
+        vi.spyOn(ai, 'classifyBatch').mockImplementation(async batch => batch.map(b => ({
+            ...b,
+            category: 'Tech',
+            sub_category: b.url.includes('alpha') ? 'Alpha' : b.url.includes('zeta') ? 'Zeta' : 'General'
+        })))
+        vi.spyOn(ai, 'generateDetailSchemas').mockResolvedValue(new Map())
+        wireStore(store)
+        vi.spyOn(bookmarksService, 'findOrCreateFolder').mockImplementation(async (parentId, title) =>
+            store.node(parentId).children.find(n => !n.url && n.title === title) || store.addFolder(parentId, `folder-${parentId}-${title}`, title))
+
+        const service = createOrganizerService('test-key', ['Tech'], () => {})
+        service.snapshotProvider = async () => {}
+        await service.start(null)
+
+        expect(zeta.children.map(c => c.title)).toEqual(['Alpha', 'Zeta', 'Loose Item'])
+        expect(zetaSub.parentId).toBe(zeta.id)
+    })
+
+    it('handles Object.prototype category names such as constructor without crashing', async () => {
+        const store = new FakeBookmarkStore()
+        for (let i = 0; i < 3; i++) {
+            store.addUrl('1', String(10 + i), `https://ctor.example/${i}`, `Ctor Link ${i}`, 1500000000000 + i)
+        }
+        vi.spyOn(bookmarksService, 'getBookmarks').mockResolvedValue(store.rootTree())
+        vi.spyOn(ai, 'generateInferredSchema').mockResolvedValue({ categories: [{ name: 'constructor', sub_categories: ['toString'] }] })
+        vi.spyOn(ai, 'classifyBatch').mockImplementation(async batch => batch.map(b => ({
+            ...b, category: 'constructor', sub_category: 'toString'
+        })))
+        vi.spyOn(ai, 'generateDetailSchemas').mockResolvedValue(new Map())
+        wireStore(store)
+        vi.spyOn(bookmarksService, 'findOrCreateFolder').mockImplementation(async (parentId, title) =>
+            store.node(parentId).children.find(n => !n.url && n.title === title) || store.addFolder(parentId, `folder-${parentId}-${title}`, title))
+
+        const service = createOrganizerService('test-key', [], () => {}, 'google/gemini-3.1-flash-lite', 'medium', true, true, false, false, 'desc', 'alpha', true)
+        service.snapshotProvider = async () => {}
+        const results = await service.start(null)
+
+        expect(results).toHaveLength(3)
+        const root = store.node('2').children.find(n => n.title.startsWith('[AI Categorized'))
+        expect(root.children.map(c => c.title)).toEqual(['constructor'])
+        expect(root.children[0].children.map(c => c.title)).toEqual(['toString'])
+    })
+
+    it('reorders reused month-year folders chronologically in placeFlatByMonth', async () => {
+        const store = new FakeBookmarkStore()
+        const rootTitle = `[Chronological - Newest First] Bookmarks-${new Date().toISOString().slice(0, 10)}`
+        const root = store.addFolder('2', 'root-flat', rootTitle)
+        // Older month folder pre-exists; newer month bookmark is added on a re-run.
+        store.addFolder(root.id, 'old-month', 'July 2017')
+        store.addUrl('1', '10', 'https://old.example', 'Old', 1500000000000)
+        store.addUrl('1', '11', 'https://new.example', 'New', 1700000000000)
+
+        vi.spyOn(bookmarksService, 'getBookmarks').mockResolvedValue(store.rootTree())
+        wireStore(store)
+        vi.spyOn(bookmarksService, 'findOrCreateFolder').mockImplementation(async (parentId, title) =>
+            store.node(parentId).children.find(n => !n.url && n.title === title) || store.addFolder(parentId, `folder-${parentId}-${title}`, title))
+
+        const service = createOrganizerService('test-key', [], () => {}, 'google/gemini-3.1-flash-lite', 'medium', true, true, false, true, 'desc')
+        service.snapshotProvider = async () => {}
+        await service.start(null)
+
+        expect(root.children.map(c => c.title)).toEqual(['November 2023', 'July 2017'])
+    })
 })
 
 describe('pre-write snapshot gate (mandatory before browser mutation)', () => {
@@ -3236,9 +3415,11 @@ describe('Progress reporting guarantees', () => {
 })
 
 describe('retryCause', () => {
-    it('names the HTTP status, an unusable answer, or the network', () => {
+    it('names the HTTP status, a timeout, an unusable answer, or the network', () => {
         expect(retryCause(Object.assign(new Error('x'), { statusCode: 503 }))).toBe('Provider is temporarily overloaded (HTTP 503)')
         expect(retryCause(Object.assign(new Error('x'), { statusCode: 599 }))).toBe('Request failed (HTTP 599)')
+        expect(retryCause(new Error('request timeout'))).toBe('Request timed out')
+        expect(retryCause(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))).toBe('Request timed out')
         expect(retryCause(Object.assign(new Error('truncated'), { retryable: true }))).toBe('Unusable response from the AI')
         expect(retryCause(new TypeError('Failed to fetch'))).toBe('Network issue')
         expect(retryCause(undefined)).toBe('Network issue')

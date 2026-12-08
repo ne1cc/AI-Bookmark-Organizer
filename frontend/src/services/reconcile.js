@@ -127,6 +127,7 @@ export function reconcileDetailCategories(classified, detailSchemas) {
         ? classified.map(item => item && typeof item === 'object' ? { ...item } : item)
         : [];
     const schemas = normalizeDetailSchemas(detailSchemas);
+    if (schemas.size === 0) return { classified: cloned, summary };
     const groups = new Map();
 
     for (const item of cloned) {
@@ -195,21 +196,26 @@ function overlap(a, b) {
     return shared;
 }
 
+const byCountDescThenName = (a, b) => b.count - a.count || a.name.localeCompare(b.name);
+const tokensOf = (group) => (group.tokens ??= tokenize(group.name));
+
 // The surviving group a dissolved folder's bookmarks belong closest to. With
 // no shared token it falls back to the largest survivor (`kept` is sorted
 // largest first), so a bookmark only lands in the sink when the category has no
 // surviving folder at all.
 function nearestSibling(group, kept) {
+    if (kept.length === 0) return null;
+    const groupTokens = tokensOf(group);
     let best = null;
     let bestScore = 0;
     for (const candidate of kept) {
-        const score = overlap(group.tokens, candidate.tokens);
+        const score = overlap(groupTokens, tokensOf(candidate));
         if (score > bestScore) {
             bestScore = score;
             best = candidate;
         }
     }
-    return best || kept[0] || null;
+    return best || kept[0];
 }
 
 /**
@@ -273,8 +279,9 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
         group.items.push(item);
     }
 
-    // sub_category rewrites, applied after every decision is made.
-    const rename = new Map();
+    const assignSubCategory = (group, target) => {
+        for (const item of group.items) item.sub_category = target;
+    };
 
     for (const [category, groups] of byCategory) {
         const approved = schemaSubs.get(category.trim().toLowerCase()) || new Map();
@@ -288,8 +295,11 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
         for (const [key, group] of groups) {
             // Approved schema spelling wins, even if no batch used it. For new
             // proposals, use frequency then name to stay independent of batch order.
-            const name = approved.get(key) || [...group.spellings.entries()]
-                .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+            const name = approved.get(key) || (
+                group.spellings.size === 1
+                    ? group.spellings.keys().next().value
+                    : [...group.spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]
+            );
 
             if (group.spellings.size > 1) summary.merged += group.spellings.size - 1;
 
@@ -298,7 +308,7 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
                 name,
                 count: group.items.length,
                 items: group.items,
-                tokens: tokenize(name),
+                tokens: null,
                 isProposed: !approved.has(key),
                 isBound: binding && approved.has(key)
             });
@@ -307,8 +317,9 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
         // A folder too small to be worth its own place in the sidebar is
         // dissolved. Survivors are chosen first so nothing folds into a folder
         // that is itself about to disappear.
-        let survivors = resolved.filter(g => g.count >= minCount || g.isBound);
-        let orphans = resolved.filter(g => g.count < minCount && !g.isBound);
+        let survivors = [];
+        let orphans = [];
+        for (const g of resolved) (g.count >= minCount || g.isBound ? survivors : orphans).push(g);
 
         // A category must never lose all of its structure — that outcome is the
         // bug this module exists to prevent. When nothing clears the floor, keep
@@ -319,7 +330,7 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
         if (survivors.length === 0) {
             const rescued = resolved
                 .filter(g => g.count >= 2)
-                .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+                .sort(byCountDescThenName)
                 .slice(0, dynamicCap);
             if (rescued.length > 0) {
                 const rescuedSet = new Set(rescued);
@@ -329,14 +340,24 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
         }
 
         // Rank survivors by size, then name, and enforce the data-derived
-        // per-category ceiling.
-        survivors.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-        // Bound folders always stay and use up part of the ceiling; the rest compete for what is left.
-        const bound = survivors.filter(g => g.isBound);
-        const free = survivors.filter(g => !g.isBound);
-        const freeSlots = Math.max(0, dynamicCap - bound.length);
-        const kept = [...bound, ...free.slice(0, freeSlots)].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-        const capped = free.slice(freeSlots);
+        // per-category ceiling. Bound folders always stay and use up part of
+        // the ceiling; free survivors compete for the remaining slots.
+        survivors.sort(byCountDescThenName);
+        let kept;
+        let capped;
+        if (binding) {
+            const bound = [];
+            const free = [];
+            for (const g of survivors) (g.isBound ? bound : free).push(g);
+            const freeSlots = Math.max(0, dynamicCap - bound.length);
+            kept = bound.length > 0
+                ? [...bound, ...free.slice(0, freeSlots)].sort(byCountDescThenName)
+                : free.slice(0, freeSlots);
+            capped = free.slice(freeSlots);
+        } else {
+            kept = survivors.slice(0, dynamicCap);
+            capped = survivors.slice(dynamicCap);
+        }
 
         // Overflow past the ceiling is still well-classified content, so it goes
         // to its nearest surviving kin on the same terms as an orphan. Dumping
@@ -345,29 +366,20 @@ export function reconcileSubcategories(classified, schema, { subfolderTarget = '
         for (const group of capped) {
             summary.cappedFolded++;
             if (group.isProposed) summary.proposedFolded++;
-
             const best = nearestSibling(group, kept);
-            rename.set(group, best ? best.name : SINK_SUBCATEGORY);
+            assignSubCategory(group, best ? best.name : SINK_SUBCATEGORY);
         }
 
         for (const group of orphans) {
             summary.orphansFolded++;
             if (group.isProposed) summary.proposedFolded++;
-
             const best = nearestSibling(group, kept);
-            rename.set(group, best ? best.name : SINK_SUBCATEGORY);
+            assignSubCategory(group, best ? best.name : SINK_SUBCATEGORY);
         }
 
         for (const group of kept) {
             if (group.isProposed) summary.proposedKept++;
-            rename.set(group, group.name);
-        }
-
-        for (const group of resolved) {
-            const target = rename.get(group);
-            for (const item of group.items) {
-                item.sub_category = target;
-            }
+            assignSubCategory(group, group.name);
         }
     }
 

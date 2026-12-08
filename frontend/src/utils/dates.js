@@ -8,10 +8,14 @@ export const MONTH_NAMES = [
     'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
+const MONTH_INDEX = new Map(MONTH_NAMES.map((name, index) => [name, index]));
+const PRIMARY_DATE_KEYS = ['dateAdded', 'date_added', 'date', 'add_date', 'ADD_DATE'];
+const FALLBACK_DATE_KEYS = ['last_modified', 'LAST_MODIFIED', 'date_modified', 'modified', 'created', 'createdAt', 'time_added'];
+
 function parseTimestampValue(val) {
     if (val === null || val === undefined) return 0;
     if (typeof val === 'number') {
-        if (isNaN(val) || val <= 0) return 0;
+        if (!Number.isFinite(val) || val <= 0) return 0;
         return val < 1e11 ? Math.floor(val * 1000) : Math.floor(val);
     }
     if (typeof val === 'string') {
@@ -19,11 +23,11 @@ function parseTimestampValue(val) {
         if (!trimmed || trimmed === '0' || trimmed === 'NaN') return 0;
         if (/^\d+(\.\d+)?$/.test(trimmed)) {
             const num = Number(trimmed);
-            if (isNaN(num) || num <= 0) return 0;
+            if (!Number.isFinite(num) || num <= 0) return 0;
             return num < 1e11 ? Math.floor(num * 1000) : Math.floor(num);
         }
         const parsed = Date.parse(trimmed);
-        if (!isNaN(parsed) && parsed > 0) return parsed;
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
     }
     return 0;
 }
@@ -32,18 +36,18 @@ function parseTimestampValue(val) {
 export function getBookmarkTimestamp(bookmark) {
     if (!bookmark || typeof bookmark !== 'object') return 0;
 
-    const primaryKeys = ['dateAdded', 'date_added', 'date', 'add_date', 'ADD_DATE'];
-    for (const key of primaryKeys) {
-        if (bookmark[key] !== undefined && bookmark[key] !== null) {
-            const ts = parseTimestampValue(bookmark[key]);
+    for (let i = 0; i < PRIMARY_DATE_KEYS.length; i++) {
+        const val = bookmark[PRIMARY_DATE_KEYS[i]];
+        if (val !== undefined && val !== null) {
+            const ts = parseTimestampValue(val);
             if (ts > 0) return ts;
         }
     }
 
-    const fallbackKeys = ['last_modified', 'LAST_MODIFIED', 'date_modified', 'modified', 'created', 'createdAt', 'time_added'];
-    for (const key of fallbackKeys) {
-        if (bookmark[key] !== undefined && bookmark[key] !== null) {
-            const ts = parseTimestampValue(bookmark[key]);
+    for (let i = 0; i < FALLBACK_DATE_KEYS.length; i++) {
+        const val = bookmark[FALLBACK_DATE_KEYS[i]];
+        if (val !== undefined && val !== null) {
+            const ts = parseTimestampValue(val);
             if (ts > 0) return ts;
         }
     }
@@ -107,6 +111,16 @@ export function getMonthYearBucket(bookmarkOrTimestamp) {
     return `${month} ${year}`;
 }
 
+function monthYearOrderKey(name) {
+    if (name === 'Undated') return null;
+    const space = name.indexOf(' ');
+    if (space === -1) return null;
+    const month = MONTH_INDEX.get(name.slice(0, space));
+    const year = parseInt(name.slice(space + 1), 10);
+    if (month === undefined || !Number.isFinite(year)) return null;
+    return year * 12 + month;
+}
+
 /**
  * Sorts an array of Month & Year bucket names chronologically.
  * "Undated" is always placed at the end.
@@ -114,23 +128,15 @@ export function getMonthYearBucket(bookmarkOrTimestamp) {
  * @param {boolean} isDesc - true for newest first, false for oldest first
  */
 export function sortMonthYearBuckets(bucketNames, isDesc = true) {
-    return [...bucketNames].sort((a, b) => {
-        if (a === 'Undated' && b === 'Undated') return 0;
-        if (a === 'Undated') return 1;
-        if (b === 'Undated') return -1;
-
-        const [monthA, yearA] = a.split(' ');
-        const [monthB, yearB] = b.split(' ');
-        const yA = parseInt(yearA, 10);
-        const yB = parseInt(yearB, 10);
-        if (yA !== yB) {
-            return isDesc ? yB - yA : yA - yB;
-        }
-
-        const mA = MONTH_NAMES.indexOf(monthA);
-        const mB = MONTH_NAMES.indexOf(monthB);
-        return isDesc ? mB - mA : mA - mB;
-    });
+    return bucketNames
+        .map((name) => ({ name, key: monthYearOrderKey(name) }))
+        .sort((a, b) => {
+            if (a.key === b.key) return 0;
+            if (a.key === null) return 1;
+            if (b.key === null) return -1;
+            return isDesc ? b.key - a.key : a.key - b.key;
+        })
+        .map((entry) => entry.name);
 }
 
 /**

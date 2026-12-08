@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { Terminal, AlertCircle, Plus, X, Bookmark, Upload, FileText, Lock, Download, Loader2, RefreshCw, Square, Copy, Check, ChevronDown, ChevronUp, Clock, ArrowDown, ArrowUp, ArrowDownAZ, ArrowUpZA, Globe, FolderTree, ExternalLink, Calendar, Trash2 } from 'lucide-react'
 import { parseBookmarks } from '../utils/parser'
 import { calculateDateSpan } from '../utils/dates'
+import { createEtaTracker, getActiveElapsedMs, advanceEtaTracker, estimateRemainingMs, formatTimeRemaining } from '../utils/progressEta'
 import { saveInputBookmarkFile, getInputBookmarkMeta, listInputBookmarkFiles, getInputBookmarkHtml, removeInputBookmarkFile, clearAllInputBookmarkFiles, downloadInputBookmarkFile } from '../services/input_bookmarks'
 import { normalizeSubfolderTarget, DEFAULT_SUBFOLDER_TARGET, detectProvider } from '../services/ai'
 import { saveRun, loadRunData, deleteRun, clearHistory } from '../services/runHistory'
@@ -53,7 +54,7 @@ const SUBFOLDER_EXPLAINER_IMAGES = {
 };
 
 /**
- * The three models offered in the picker, cheapest first; 3.5 Flash Lite is the recommended default (DEFAULT_MODEL_ID).
+ * The three models offered in the picker, cheapest first; the default is the fast, reliable option (DEFAULT_MODEL_ID).
  *
  * Contract:
  * - ids are OpenRouter-namespaced; the native Gemini API strips the "google/" prefix (see geminiModelId).
@@ -65,8 +66,8 @@ const MODEL_OPTIONS = [
         name: '3.5 Flash Lite',
         label: '3.5 Flash Lite',
         badge: 'Fast',
-        desc: 'Recommended default — fast and low-cost for large bookmark collections.',
-        description: 'Recommended default — fast and low-cost for large bookmark collections.'
+        desc: 'Recommended default — fast, reliable, and low-cost for all bookmark collections.',
+        description: 'Recommended default — fast, reliable, and low-cost for all bookmark collections.'
     },
     {
         id: 'google/gemini-3.8-flash',
@@ -81,8 +82,8 @@ const MODEL_OPTIONS = [
         name: '4 Hydrogen',
         label: '4 Hydrogen',
         badge: 'Best',
-        desc: 'Most capable: complex taxonomies and heavy loads with rich nested structures.',
-        description: 'Most capable: complex taxonomies and heavy loads with rich nested structures.'
+        desc: 'Designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite (slower on large schemas).',
+        description: 'Designs the folder structure with 4 Hydrogen and classifies bookmarks fast with 3.5 Flash Lite (slower on large schemas).'
     },
 ]
 
@@ -175,6 +176,10 @@ export default function Organizer({ theme = 'light' }) {
     const [status, setStatus] = useState('idle') // idle, processing, complete, error
     const [logs, setLogs] = useState([])
     const [progress, setProgress] = useState(0)
+    const [runTiming, setRunTiming] = useState({ startedAt: null, pausedMs: 0, reviewStartedAt: null })
+    const [etaNow, setEtaNow] = useState(() => Date.now())
+    const [etaTracker, setEtaTracker] = useState(createEtaTracker)
+    const inPanelTimingRef = useRef({ startedAt: null, pausedMs: 0, reviewStartedAt: null })
     const [errorMsg, setErrorMsg] = useState('')
     const [backgroundNotice, setBackgroundNotice] = useState('')
     const [isCancelling, setIsCancelling] = useState(false)
@@ -348,6 +353,29 @@ export default function Organizer({ theme = 'light' }) {
         }, RETURN_TO_MENU_DELAY_MS)
     }, [])
 
+    // Synchronize run timing from worker/session snapshots while preserving
+    // any locally established start timestamp when a test/legacy payload omits it.
+    const syncRunTiming = useCallback((state) => {
+        setRunTiming((prev) => {
+            const firstLogTs = Number.isFinite(state?.logs?.[0]?.timestamp) ? state.logs[0].timestamp : null;
+            const startedAt = Number.isFinite(state?.startedAt)
+                ? state.startedAt
+                : (prev.startedAt ?? firstLogTs ?? Date.now());
+            const pausedMs = Number.isFinite(state?.pausedMs) ? state.pausedMs : prev.pausedMs;
+            const reviewStartedAt = Number.isFinite(state?.reviewStartedAt) ? state.reviewStartedAt : null;
+            if (prev.startedAt === startedAt && prev.pausedMs === pausedMs && prev.reviewStartedAt === reviewStartedAt) {
+                return prev;
+            }
+            return { startedAt, pausedMs, reviewStartedAt };
+        });
+    }, []);
+
+    const resetRunTiming = useCallback(() => {
+        setEtaTracker(createEtaTracker());
+        inPanelTimingRef.current = { startedAt: null, pausedMs: 0, reviewStartedAt: null };
+        setRunTiming({ startedAt: null, pausedMs: 0, reviewStartedAt: null });
+    }, []);
+
     // Attaches the full job-state listener set to a port. Every port this
     // panel uses must be wired — the mount-time port and any port reconnected
     // after the service worker (and the old port with it) died, otherwise
@@ -361,6 +389,7 @@ export default function Organizer({ theme = 'light' }) {
             setIsCancelling(false);
             setStatus('idle');
             setProgress(0);
+            resetRunTiming();
             setBackgroundNotice(INTERRUPTED_RUN_NOTICE);
             if (!planResolverRef.current) setPlanForReview(null);
             if (!resultResolverRef.current) setResultForReview(null);
@@ -381,6 +410,7 @@ export default function Organizer({ theme = 'light' }) {
                 if (state.status === 'processing') {
                     resultsRequestPendingRef.current = false
                     setStatus('processing');
+                    syncRunTiming(state);
                     if (typeof state.progress === 'number') setProgress(Math.min(99, Math.max(0, state.progress)));
                     if (state.activeDateSpan) setActiveDateSpan(state.activeDateSpan);
                     if (state.backgroundNotice !== undefined) setBackgroundNotice(state.backgroundNotice);
@@ -437,6 +467,7 @@ export default function Organizer({ theme = 'light' }) {
                         if (cancellingRef.current) {
                             setStatus('idle');
                             setProgress(0);
+                            resetRunTiming();
                             setBackgroundNotice('');
                         } else {
                             showInterrupted();
@@ -494,6 +525,7 @@ export default function Organizer({ theme = 'light' }) {
                 setStatus('idle');
                 setIsCancelling(false);
                 setProgress(0);
+                resetRunTiming();
             }
         });
 
@@ -505,7 +537,7 @@ export default function Organizer({ theme = 'light' }) {
                 portRef.current = null;
             }
         });
-    }, [scheduleReturnToMenu]);
+    }, [resetRunTiming, scheduleReturnToMenu, syncRunTiming]);
 
     // Background job connection & state restoration hook
     useEffect(() => {
@@ -524,6 +556,7 @@ export default function Organizer({ theme = 'light' }) {
                         const aj = res.activeJobState;
                         if (aj.status === 'processing') {
                             setStatus('processing');
+                            syncRunTiming(aj);
                             if (aj.plan) setPlanForReview(aj.plan);
                             if (aj.result) setResultForReview(aj.result);
                             if (typeof aj.progress === 'number') setProgress(Math.min(99, Math.max(0, aj.progress)));
@@ -581,7 +614,7 @@ export default function Organizer({ theme = 'light' }) {
                 portRef.current = null;
             }
         };
-    }, [scheduleReturnToMenu, wirePort]);
+    }, [scheduleReturnToMenu, syncRunTiming, wirePort]);
 
     // Watchdog: port messages can be dropped while the service worker is
     // busy or restarting, so re-poll its state periodically while a run is
@@ -1073,6 +1106,14 @@ export default function Organizer({ theme = 'light' }) {
         if (resolverRef.current) {
             const resolve = resolverRef.current
             resolverRef.current = null
+            if (Number.isFinite(inPanelTimingRef.current.reviewStartedAt)) {
+                inPanelTimingRef.current = {
+                    ...inPanelTimingRef.current,
+                    pausedMs: inPanelTimingRef.current.pausedMs + Math.max(0, Date.now() - inPanelTimingRef.current.reviewStartedAt),
+                    reviewStartedAt: null
+                };
+                setRunTiming({ ...inPanelTimingRef.current });
+            }
             clearCard()
             resolve(answer)
             return
@@ -1114,13 +1155,14 @@ export default function Organizer({ theme = 'light' }) {
         setStatus('idle')
         setLogs([])
         setProgress(0)
+        resetRunTiming()
         setErrorMsg('')
         setBackgroundNotice('')
         setUploadedFile(null)
         setParsedBookmarks(null)
         setActiveDateSpan(lastOrganized?.stats?.dateSpan || lastOrganized?.dateSpan || null)
         if (fileInputRef.current) fileInputRef.current.value = '';
-    }, [lastOrganized])
+    }, [lastOrganized, resetRunTiming])
 
     const resetApp = useCallback(() => {
         cancelRequestedRef.current = true;
@@ -1152,6 +1194,9 @@ export default function Organizer({ theme = 'light' }) {
                     id: snapshot.id,
                     status: snapshot.status,
                     progress: snapshot.progress,
+                    startedAt: inPanelTimingRef.current.startedAt,
+                    pausedMs: inPanelTimingRef.current.pausedMs,
+                    reviewStartedAt: inPanelTimingRef.current.reviewStartedAt,
                     logs: (snapshot.logs ?? logsRef.current).slice(-60),
                     activeDateSpan: snapshot.activeDateSpan ?? activeDateSpan,
                     backgroundNotice: snapshot.backgroundNotice ?? '',
@@ -1243,17 +1288,25 @@ export default function Organizer({ theme = 'light' }) {
                 ]);
             } else {
                 const selectedModelLabel = models.find(m => m.id === selectedModel)?.label || selectedModel;
+                const modelSummary = selectedModel === 'google/gemini-4-hydrogen'
+                    ? `${selectedModelLabel} (taxonomy) + 3.5 Flash Lite (classification)`
+                    : selectedModelLabel;
                 const subfolderLabel = subfolderOptions.find(opt => opt.id === subfolderTarget)?.label || subfolderTarget;
                 const sortLabel = SCHEMA_SORT_OPTIONS.find(opt => opt.id === schemaSortOrder)?.label || 'Alphabetical (A–Z)';
                 setLogs([
                     { message: 'Starting AI Organization...', timestamp: new Date() },
-                    { message: `Using Model: ${provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} ${selectedModelLabel}`, timestamp: new Date() },
+                    { message: `Using Model: ${provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} ${modelSummary}`, timestamp: new Date() },
                     { message: `Subfolder Organization: ${subfolderLabel}`, timestamp: new Date() },
                     { message: `Folder Content Sorting: ${sortLabel}`, timestamp: new Date() },
                     { message: `Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`, timestamp: new Date() },
                     { message: `Clean Bookmark Titles: ${cleanTitles ? 'On' : 'Off'}`, timestamp: new Date() }
                 ]);
             }
+            const runStartedAt = Date.now();
+            setEtaTracker(createEtaTracker());
+            inPanelTimingRef.current = { startedAt: runStartedAt, pausedMs: 0, reviewStartedAt: null };
+            setRunTiming({ startedAt: runStartedAt, pausedMs: 0, reviewStartedAt: null });
+            setEtaNow(runStartedAt);
             setProgress(0);
             setErrorMsg('');
             setBackgroundNotice('');
@@ -1399,11 +1452,13 @@ export default function Organizer({ theme = 'light' }) {
                         if (data.message) addLog(data.message);
                         if (typeof data.percent === 'number') {
                             panelProgress = Math.min(99, Math.max(0, Math.round(data.percent)));
+                            setProgress(panelProgress);
                             persistPanelSnapshot('processing');
                         }
                     } else if (data.status === 'progress') {
                         if (data.message) addLog(data.message);
                         panelProgress = Math.min(99, Math.max(0, Math.round(data.percent)));
+                        setProgress(panelProgress);
                         persistPanelSnapshot('processing');
                         if (data.clearNotice) {
                             setBackgroundNotice('');
@@ -1457,6 +1512,8 @@ export default function Organizer({ theme = 'light' }) {
             if (reviewFolders && !flatDateSort) {
                 organizerRef.current.planReviewer = (schema, error) => new Promise((resolve) => {
                     planResolverRef.current = resolve
+                    inPanelTimingRef.current = { ...inPanelTimingRef.current, reviewStartedAt: Date.now() }
+                    setRunTiming({ ...inPanelTimingRef.current })
                     setPlanForReview({
                         categories: (schema.categories || []).map(c => ({ name: c.name, sub_categories: [...(c.sub_categories || [])] })),
                         ...(error ? { error } : {})
@@ -1465,6 +1522,8 @@ export default function Organizer({ theme = 'light' }) {
                 })
                 organizerRef.current.resultReviewer = (rows, error) => new Promise((resolve) => {
                     resultResolverRef.current = resolve
+                    inPanelTimingRef.current = { ...inPanelTimingRef.current, reviewStartedAt: Date.now() }
+                    setRunTiming({ ...inPanelTimingRef.current })
                     setResultForReview({ rows, ...(error ? { error } : {}) })
                     addLog('Organized folders ready — review them, then save the results.')
                 })
@@ -1544,6 +1603,37 @@ export default function Organizer({ theme = 'light' }) {
     const [keyOpen, setKeyOpen] = useState(false);
 
     const waitingForReview = Boolean(planForReview || resultForReview);
+    const clampedProgress = Math.min(99, Math.max(0, progress));
+
+    // Advance the smoothed ETA tracker whenever progress or active timing changes.
+    useEffect(() => {
+        if (status !== 'processing') {
+            setEtaTracker((prev) => (prev.lastProgress === null ? prev : createEtaTracker()));
+            return;
+        }
+        const now = Date.now();
+        const activeMs = getActiveElapsedMs(runTiming, now);
+        setEtaTracker((prev) => advanceEtaTracker(prev, clampedProgress, activeMs));
+        setEtaNow(now);
+    }, [status, clampedProgress, runTiming]);
+
+    // Tick once per second while active so the remaining-time readout counts down smoothly.
+    useEffect(() => {
+        if (status !== 'processing' || waitingForReview) return;
+        const timer = setInterval(() => {
+            setEtaNow(Date.now());
+        }, 1000);
+        return () => clearInterval(timer);
+    }, [status, waitingForReview]);
+
+    const etaRemainingMs = status === 'processing'
+        ? estimateRemainingMs({
+            progress: clampedProgress,
+            activeElapsedMs: getActiveElapsedMs(runTiming, etaNow),
+            tracker: etaTracker
+        })
+        : null;
+    const etaLabel = formatTimeRemaining(etaRemainingMs, { waitingForReview });
     const stats = lastOrganized?.stats;
     const breakdown = stats?.categoryBreakdown;
     const hasBreakdown = Boolean(breakdown) && Object.keys(breakdown).length > 0;
@@ -1574,13 +1664,14 @@ export default function Organizer({ theme = 'light' }) {
             {/* Cached dropped-in input file (spec §12): pristine original kept for re-organize/download */}
             {inputFile && (
                 <div className="input-bookmarks-card">
-                    <div style={{ minWidth: 0 }}>
+                    <div className="input-file-summary">
                         <div className="setting-title">Input Bookmarks</div>
-                        <div className="setting-desc">
-                            {inputFile.filename} · {(inputFile.count || 0).toLocaleString()} bookmarks
-                            {inputFile.dateSpan ? ` · Dates ${formatDateSpan(inputFile.dateSpan)}` : ''}
-                            {' '}· saved {new Date(inputFile.savedAt).toLocaleString()}
-                        </div>
+                        <div className="input-file-name" title={inputFile.filename}>{inputFile.filename}</div>
+                        <ul className="input-file-meta">
+                            <li>{(inputFile.count || 0).toLocaleString()} bookmarks</li>
+                            {inputFile.dateSpan && <li>Dates {formatDateSpan(inputFile.dateSpan)}</li>}
+                            <li>Saved {new Date(inputFile.savedAt).toLocaleString()}</li>
+                        </ul>
                     </div>
                     <div className="input-file-actions">
                         <button className="input-file-action input-file-action-secondary" type="button" onClick={() => handleDownloadInput(inputFile)} title="Download the original file">Download</button>
@@ -2333,11 +2424,26 @@ export default function Organizer({ theme = 'light' }) {
                 ) : status === 'processing' ? (
                     <div className="action-row">
                         <div className="run-status" role="status">
-                            <div className="with-icon">
-                                {!waitingForReview && <Loader2 size={16} className="spin-icon" />}
-                                <span>{waitingForReview ? 'Waiting for your approval' : `In Progress... ${Math.min(99, Math.max(0, progress))}%`}</span>
+                            <div className="run-status-header">
+                                <span className="with-icon run-status-label">
+                                    {!waitingForReview && <Loader2 size={16} className="spin-icon" />}
+                                    <span>{waitingForReview ? 'Waiting for your approval' : `In Progress... ${clampedProgress}%`}</span>
+                                </span>
+                                <span className="run-status-eta">{etaLabel}</span>
                             </div>
-                            <progress max="100" value={Math.min(99, Math.max(0, progress))} aria-label="Run progress" />
+                            <div
+                                className={`progress-track${waitingForReview ? ' is-paused' : ''}`}
+                                role="progressbar"
+                                aria-label="Run progress"
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={clampedProgress}
+                            >
+                                <div
+                                    className="progress-fill"
+                                    style={{ width: `${clampedProgress}%` }}
+                                />
+                            </div>
                         </div>
                         <button
                             type="button"

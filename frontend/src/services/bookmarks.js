@@ -88,10 +88,16 @@ export function flattenBookmarks(tree) {
     return flattened;
 }
 
+const NUMERIC_ID_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+
 function compareBookmarkAge(a, b) {
-    const dateDifference = Number(a.dateAdded || 0) - Number(b.dateAdded || 0);
-    if (dateDifference !== 0) return dateDifference;
-    return String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
+    const rawA = Number(a.dateAdded);
+    const rawB = Number(b.dateAdded);
+    // Undated nodes count as newest (Infinity) so dated copies survive dedupe.
+    const ageA = Number.isFinite(rawA) && rawA > 0 ? rawA : Infinity;
+    const ageB = Number.isFinite(rawB) && rawB > 0 ? rawB : Infinity;
+    if (ageA !== ageB) return ageA - ageB;
+    return NUMERIC_ID_COLLATOR.compare(String(a.id), String(b.id));
 }
 
 /**
@@ -110,6 +116,7 @@ export function findDuplicateBookmarks(tree) {
 
     const duplicates = [];
     for (const group of groups.values()) {
+        if (group.length < 2) continue;
         const sorted = [...group].sort(compareBookmarkAge);
         duplicates.push(...sorted.slice(1));
     }
@@ -309,13 +316,13 @@ export async function importBookmarksToBrowser(items, options = {}) {
             }
         }
     } else {
-        const createdFolders = {};
+        const createdFolders = new Map();
         // Pre-create category folders sorted alphabetically
         const categories = Array.from(new Set(items.map(it => it.category || 'Uncategorized'))).sort((a, b) => a.localeCompare(b));
         for (const cat of categories) {
             if (isCancelled()) break;
             try {
-                createdFolders[cat] = await findOrCreateFolder(rootFolder.id, cat);
+                createdFolders.set(cat, await findOrCreateFolder(rootFolder.id, cat));
             } catch {
                 // will attempt on-demand
             }
@@ -327,30 +334,30 @@ export async function importBookmarksToBrowser(items, options = {}) {
             const category = item.category || 'Uncategorized';
             let targetParentId = rootFolder.id;
             try {
-                let catFolder = createdFolders[category];
+                let catFolder = createdFolders.get(category);
                 if (!catFolder) {
                     catFolder = await findOrCreateFolder(rootFolder.id, category);
-                    createdFolders[category] = catFolder;
+                    createdFolders.set(category, catFolder);
                 }
                 targetParentId = catFolder.id;
 
                 const subCategory = item.sub_category;
                 if (shouldCreateSubFolder(category, subCategory)) {
-                    const subPath = `${category}/${subCategory}`;
-                    let subFolder = createdFolders[subPath];
+                    const subPath = `${catFolder.id}\u0000${subCategory}`;
+                    let subFolder = createdFolders.get(subPath);
                     if (!subFolder) {
                         subFolder = await findOrCreateFolder(catFolder.id, subCategory);
-                        createdFolders[subPath] = subFolder;
+                        createdFolders.set(subPath, subFolder);
                     }
                     targetParentId = subFolder.id;
 
                     const detailCategory = item.detail_category;
                     if (shouldCreateDetailFolder(category, subCategory, detailCategory)) {
                         const detailPath = `${subFolder.id}\u0000${detailCategory}`;
-                        let detailFolder = createdFolders[detailPath];
+                        let detailFolder = createdFolders.get(detailPath);
                         if (!detailFolder) {
                             detailFolder = await findOrCreateFolder(subFolder.id, detailCategory);
-                            createdFolders[detailPath] = detailFolder;
+                            createdFolders.set(detailPath, detailFolder);
                         }
                         targetParentId = detailFolder.id;
                     }

@@ -3,7 +3,9 @@ import {
     SUBFOLDER_TIERS,
     categorySubfolderPlan,
     censusShares,
+    classificationModelFor,
     dedupeCategoryNames,
+    generateSchema,
     naturalGroupCount,
     normalizeSubfolderTarget,
     subfolderTier
@@ -165,5 +167,27 @@ describe('censusShares', () => {
 
         expect(await censusShares(sample, ['Only Category'], 'sk-or-test-key')).toBeNull()
         expect(global.fetch).not.toHaveBeenCalled()
+    })
+
+    it('generateSchema routes its census call to Flash Lite while keeping schema design on Hydrogen', async () => {
+        const modelsCalled = []
+        global.fetch = vi.fn(async (_url, options) => {
+            const body = JSON.parse(options.body)
+            modelsCalled.push(body.model)
+            return modelsCalled.length === 1
+                ? orResponse(JSON.stringify({ assignments: Array(10).fill(0).map((_, i) => i % 2) }))
+                : orResponse(JSON.stringify({
+                    categories: [
+                        { name: 'Finance', sub_categories: ['Markets', 'Banking'] },
+                        { name: 'Health', sub_categories: ['Fitness', 'Nutrition'] }
+                    ]
+                }))
+        })
+
+        expect(classificationModelFor('google/gemini-4-hydrogen')).toBe('google/gemini-3.5-flash-lite')
+        expect(classificationModelFor('google/gemini-3.8-flash')).toBe('google/gemini-3.8-flash')
+
+        await generateSchema(sample, 'sk-or-test-key', ['Finance', 'Health'], 'google/gemini-4-hydrogen')
+        expect(modelsCalled).toEqual(['google/gemini-3.5-flash-lite', 'google/gemini-4-hydrogen'])
     })
 })

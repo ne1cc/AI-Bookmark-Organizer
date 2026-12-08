@@ -41,8 +41,10 @@ describe('getBookmarkTimestamp', () => {
             expect(getBookmarkTimestamp({ ADD_DATE: 'NaN' })).toBe(0)
         })
 
-        it('returns 0 for NaN, null, or undefined date property values', () => {
+        it('returns 0 for NaN, Infinity, null, or undefined date property values', () => {
             expect(getBookmarkTimestamp({ dateAdded: NaN })).toBe(0)
+            expect(getBookmarkTimestamp({ dateAdded: Infinity })).toBe(0)
+            expect(getBookmarkTimestamp({ dateAdded: -Infinity })).toBe(0)
             expect(getBookmarkTimestamp({ dateAdded: null })).toBe(0)
             expect(getBookmarkTimestamp({ dateAdded: undefined })).toBe(0)
             expect(getBookmarkTimestamp({ add_date: NaN })).toBe(0)

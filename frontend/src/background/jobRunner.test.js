@@ -707,4 +707,47 @@ describe('BackgroundJobRunner', () => {
         expect(runner.getState().status).toBe('error');
         expect(runner.getState().errorMsg).toBe('Network connection timeout');
     });
+
+    it('records startedAt and review-gate pause duration across awaitReview and resolveReview', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-07T12:00:00Z'));
+
+        try {
+            const schema = { categories: [{ name: 'Tech', sub_categories: ['Code'] }] };
+            OrganizerService.mockImplementationOnce(function () {
+                this.start = vi.fn(async () => {
+                    await this.planReviewer(schema);
+                    return [{ title: 'Item', url: 'https://example.com', category: 'Tech', sub_category: 'Code' }];
+                });
+                this.cancel = vi.fn();
+                this.isCancelled = false;
+                this.stats = { total: 1 };
+            });
+
+            const runPromise = runner.startJob({
+                apiKey: 'AIzaSyFakeKey',
+                categories: ['Tech'],
+                inferCategories: false,
+                reviewFolders: true
+            });
+
+            for (let i = 0; i < 6 && runner.getState().plan === null; i++) {
+                await Promise.resolve();
+            }
+            expect(runner.getState().plan).not.toBeNull();
+            expect(runner.getState().startedAt).toBe(Date.parse('2026-12-07T12:00:00Z'));
+            expect(runner.getState().pausedMs).toBe(0);
+
+            vi.advanceTimersByTime(15000);
+            expect(runner.getState().reviewStartedAt).toBe(Date.parse('2026-12-07T12:00:00Z'));
+
+            runner.resolvePlan('approve');
+            await runPromise;
+
+            expect(runner.getState().pausedMs).toBe(15000);
+            expect(runner.getState().reviewStartedAt).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
