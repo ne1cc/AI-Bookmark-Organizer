@@ -469,7 +469,7 @@ describe('OrganizerService cleanTitles integration', () => {
             expect.arrayContaining([expect.objectContaining({ url: 'https://example.com' })]),
             'test-key',
             expect.any(Object),
-            'google/gemini-4-hydrogen',
+            'google/gemini-3.5-flash-lite',
             false,
             expect.any(Function),
             expect.any(Function)
@@ -1181,7 +1181,7 @@ describe('classifyBatch and generateSchema default model and cancellation forwar
         vi.useRealTimers()
     })
 
-    it('defaults model to google/gemini-4-hydrogen in classifyBatch', async () => {
+    it('defaults model to google/gemini-3.5-flash-lite in classifyBatch', async () => {
         let capturedPayload = null
         global.fetch = vi.fn(async (url, options) => {
             capturedPayload = JSON.parse(options.body)
@@ -1207,10 +1207,10 @@ describe('classifyBatch and generateSchema default model and cancellation forwar
 
         await classifyBatch(bookmarks, 'sk-or-test-key', schema)
 
-        expect(capturedPayload.model).toBe('google/gemini-4-hydrogen')
+        expect(capturedPayload.model).toBe('google/gemini-3.5-flash-lite')
     })
 
-    it('defaults model to google/gemini-4-hydrogen in generateSchema', async () => {
+    it('defaults model to google/gemini-3.5-flash-lite in generateSchema', async () => {
         let capturedPayload = null
         global.fetch = vi.fn(async (url, options) => {
             capturedPayload = JSON.parse(options.body)
@@ -1234,7 +1234,7 @@ describe('classifyBatch and generateSchema default model and cancellation forwar
         const bookmarks = [{ title: 'Code Site', url: 'https://code.example.com' }]
         await generateSchema(bookmarks, 'sk-or-test-key', ['Tech'])
 
-        expect(capturedPayload.model).toBe('google/gemini-4-hydrogen')
+        expect(capturedPayload.model).toBe('google/gemini-3.5-flash-lite')
     })
 
     it('forwards isCancelled and onRetry from classifyBatch to withRetry', async () => {
@@ -1290,9 +1290,9 @@ describe('OrganizerService resilient batch processing and sub-batch subdivision'
         vi.restoreAllMocks()
     })
 
-    it('defaults model to google/gemini-4-hydrogen in constructor', () => {
+    it('defaults model to google/gemini-3.5-flash-lite in constructor', () => {
         const service = createOrganizerService('test-key', ['Tech'], () => {})
-        expect(service.model).toBe('google/gemini-4-hydrogen')
+        expect(service.model).toBe('google/gemini-3.5-flash-lite')
     })
 
     it('subdivides failing batches in half recursively on retry until classification succeeds without dumping to Other -> General', async () => {
