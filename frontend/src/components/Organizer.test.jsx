@@ -2591,6 +2591,165 @@ describe('Review folders (two-phase)', () => {
         expect(screen.getByText(/Lost contact with the background worker/)).toBeDefined()
     })
 
+    describe('live generated category schema display', () => {
+        const inferredSchema = {
+            inferred: true,
+            fallback: false,
+            categories: [
+                { name: 'AI & ML', sub_categories: ['LLMs', 'Agents'] },
+                { name: 'Bookmarks', sub_categories: [] }
+            ]
+        }
+
+        it('displays Inferred Categories below the inline progress bar, copies plain text, and clears on complete', async () => {
+            const listeners = []
+            const port = {
+                postMessage: vi.fn(),
+                onMessage: { addListener: vi.fn((fn) => listeners.push(fn)), removeListener: vi.fn() },
+                onDisconnect: { addListener: vi.fn() },
+                disconnect: vi.fn()
+            }
+            const writeText = vi.fn().mockResolvedValue(undefined)
+            Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+            global.chrome = {
+                runtime: { connect: vi.fn(() => port) },
+                storage: {
+                    local: { get: vi.fn((keys, cb) => cb({})), set: vi.fn(), remove: vi.fn() },
+                    session: { get: vi.fn((keys, cb) => cb({})), set: vi.fn(), remove: vi.fn() }
+                }
+            }
+
+            const { container } = render(<Organizer />)
+
+            act(() => {
+                listeners.forEach(fn => fn({
+                    type: 'STATUS_UPDATE',
+                    payload: {
+                        id: 'job_live',
+                        status: 'processing',
+                        progress: 25,
+                        logs: [{ message: 'Classifying batch 1/4...', timestamp: Date.now() }],
+                        generatedSchema: inferredSchema
+                    }
+                }))
+            })
+
+            const actionBar = container.querySelector('.action-bar')
+            const schemaDetails = container.querySelector('.live-schema-group')
+            expect(actionBar.classList.contains('action-bar--inline')).toBe(true)
+            expect(schemaDetails).not.toBeNull()
+            expect(schemaDetails.hasAttribute('open')).toBe(true)
+            // Schema card sits below the In Progress action bar in DOM order.
+            expect(actionBar.compareDocumentPosition(schemaDetails) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+            expect(within(schemaDetails).getByText('Inferred Categories')).toBeDefined()
+            expect(within(schemaDetails).getByText('2 categories · 2 subfolders')).toBeDefined()
+            expect(within(schemaDetails).getByText('Generated from bookmark sample')).toBeDefined()
+            expect(within(schemaDetails).getByText('AI & ML')).toBeDefined()
+            expect(within(schemaDetails).getByText('LLMs, Agents')).toBeDefined()
+            expect(within(schemaDetails).getByText('Bookmarks')).toBeDefined()
+            expect(within(schemaDetails).getByText('(no subfolders)')).toBeDefined()
+
+            await act(async () => {
+                fireEvent.click(within(schemaDetails).getByRole('button', { name: /Copy/i }))
+            })
+            expect(writeText).toHaveBeenCalledWith('AI & ML: LLMs, Agents\nBookmarks')
+
+            act(() => {
+                listeners.forEach(fn => fn({
+                    type: 'JOB_COMPLETE',
+                    payload: {
+                        results: [{ title: 'Item', url: 'https://example.com' }],
+                        meta: { count: 1, savedAt: Date.now(), stats: { total: 1, categoryBreakdown: { 'AI & ML': 1 } } }
+                    }
+                }))
+            })
+
+            expect(container.querySelector('.live-schema-group')).toBeNull()
+            expect(container.querySelector('.action-bar').classList.contains('action-bar--inline')).toBe(false)
+        })
+
+        it('restores Category Schema with Default fallback notice from session storage on reopen', async () => {
+            const fallbackSchema = {
+                inferred: false,
+                fallback: true,
+                categories: [{ name: 'Tech & Development', sub_categories: ['Frontend', 'Backend'] }]
+            }
+            global.chrome = {
+                storage: {
+                    local: { get: vi.fn((keys, cb) => cb({})), set: vi.fn(), remove: vi.fn() },
+                    session: {
+                        get: vi.fn((keys, cb) => cb({
+                            activeJobState: {
+                                id: 'job_restore',
+                                status: 'processing',
+                                progress: 40,
+                                logs: [{ message: 'Classifying batch 2/5...', timestamp: Date.now() }],
+                                generatedSchema: fallbackSchema
+                            }
+                        })),
+                        set: vi.fn(),
+                        remove: vi.fn()
+                    }
+                }
+            }
+
+            const { container } = render(<Organizer />)
+            await waitFor(() => {
+                expect(container.querySelector('.live-schema-group')).not.toBeNull()
+            })
+
+            const schemaDetails = container.querySelector('.live-schema-group')
+            expect(within(schemaDetails).getByText('Category Schema')).toBeDefined()
+            expect(within(schemaDetails).getByText('1 category · 2 subfolders')).toBeDefined()
+            expect(within(schemaDetails).getByText('Default fallback')).toBeDefined()
+            expect(within(schemaDetails).getByText('Tech & Development')).toBeDefined()
+            expect(within(schemaDetails).getByText('Frontend, Backend')).toBeDefined()
+        })
+
+        it('shows live schema during an in-panel run when reviewFolders is off, and hides it when reviewFolders is on', async () => {
+            const runInPanel = async (reviewFoldersEnabled) => {
+                cleanup()
+                localStorage.clear()
+                localStorage.setItem('apiKey', 'sk-or-test-live')
+                localStorage.setItem('reviewFolders', String(reviewFoldersEnabled))
+
+                let resolveStart
+                OrganizerService.mockImplementationOnce(function (_apiKey, _categories, onProgress) {
+                    this.isCancelled = false
+                    this.cancel = vi.fn(() => { this.isCancelled = true })
+                    this.start = vi.fn(() => new Promise((resolve) => {
+                        onProgress({ status: 'info', message: 'Schema: 2 categories, 2 subcategories (avg 1.0 per category).', percent: 14, schema: inferredSchema })
+                        resolveStart = () => resolve([])
+                    }))
+                })
+
+                global.chrome = {
+                    storage: {
+                        local: { get: vi.fn((keys, cb) => cb({})), set: vi.fn(), remove: vi.fn() },
+                        session: { get: vi.fn((keys, cb) => cb({})), set: vi.fn(), remove: vi.fn() }
+                    }
+                }
+
+                const rendered = render(<Organizer />)
+                await act(async () => {
+                    fireEvent.click(screen.getByRole('button', { name: /Organize My Bookmarks/i }))
+                })
+                return { rendered, resolveStart }
+            }
+
+            const offRun = await runInPanel(false)
+            expect(offRun.rendered.container.querySelector('.live-schema-group')).not.toBeNull()
+            await act(async () => { offRun.resolveStart() })
+            expect(offRun.rendered.container.querySelector('.live-schema-group')).toBeNull()
+
+            const onRun = await runInPanel(true)
+            expect(onRun.rendered.container.querySelector('.live-schema-group')).toBeNull()
+            await act(async () => { onRun.resolveStart() })
+        })
+    })
+
     describe('in-panel fallback (the worker never acknowledged the job)', () => {
         const answers = []
         let hold

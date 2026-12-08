@@ -3414,6 +3414,67 @@ describe('Progress reporting guarantees', () => {
     })
 })
 
+describe('live schema progress emission', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
+    it('emits structured schema on the one-line summary without per-category bullet logs', async () => {
+        vi.spyOn(bookmarksExport, 'downloadBookmarks').mockImplementation(() => {})
+        vi.spyOn(ai, 'generateInferredSchema').mockResolvedValue({
+            categories: [
+                { name: 'Tech', sub_categories: ['Frontend', 'DevOps'] },
+                { name: 'Finance', sub_categories: [] }
+            ]
+        })
+        vi.spyOn(ai, 'classifyBatch').mockImplementation(async (batch) =>
+            batch.map(b => ({ ...b, category: 'Tech', sub_category: 'Frontend' }))
+        )
+
+        const events = []
+        const service = new OrganizerService('test-key', [], (e) => events.push(e), 'google/gemini-3.1-flash-lite', 'medium', true, true, false, false, 'desc', 'alpha', true)
+        await service.start([{ title: 'Vite', url: 'https://vite.dev' }])
+
+        const schemaEvents = events.filter(e => e.schema)
+        expect(schemaEvents).toHaveLength(1)
+        expect(schemaEvents[0]).toMatchObject({
+            status: 'info',
+            message: 'Schema: 2 categories, 2 subcategories (avg 1.0 per category).',
+            percent: 14,
+            schema: {
+                inferred: true,
+                fallback: false,
+                categories: [
+                    { name: 'Tech', sub_categories: ['Frontend', 'DevOps'] },
+                    { name: 'Finance', sub_categories: [] }
+                ]
+            }
+        })
+        expect(events.some(e => e.message === 'Generated category schema:')).toBe(false)
+        expect(events.some(e => e.message === '  • Tech (Frontend, DevOps)')).toBe(false)
+    })
+
+    it('marks fallback: true when schema generation falls back to built-in defaults', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        vi.spyOn(bookmarksExport, 'downloadBookmarks').mockImplementation(() => {})
+        vi.spyOn(ai, 'generateSchema').mockRejectedValue(Object.assign(new Error('nope'), { statusCode: 400 }))
+        vi.spyOn(ai, 'classifyBatch').mockImplementation(async (batch) =>
+            batch.map(b => ({ ...b, category: 'Tech & Development', sub_category: 'General' }))
+        )
+
+        const events = []
+        const service = createOrganizerService('test-key', ['Tech & Development'], (e) => events.push(e))
+        await service.start([{ title: 'MDN', url: 'https://developer.mozilla.org' }])
+
+        const schemaEvent = events.find(e => e.schema)
+        expect(schemaEvent?.schema).toMatchObject({
+            inferred: false,
+            fallback: true
+        })
+        expect(schemaEvent?.schema.categories.map(c => c.name)).toEqual(['Tech & Development'])
+    })
+})
+
 describe('retryCause', () => {
     it('names the HTTP status, a timeout, an unusable answer, or the network', () => {
         expect(retryCause(Object.assign(new Error('x'), { statusCode: 503 }))).toBe('Provider is temporarily overloaded (HTTP 503)')
