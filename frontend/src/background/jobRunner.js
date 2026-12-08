@@ -233,6 +233,8 @@ export class BackgroundJobRunner {
         this.startKeepAlive();
         this.flushState();
 
+        const effectiveCleanTitles = !flatDateSort && cleanTitles;
+
         if (flatDateSort) {
             const isAlpha = dateSortOrder === 'alpha-asc' || dateSortOrder === 'alpha-desc' || dateSortOrder === 'a-z' || dateSortOrder === 'z-a' || dateSortOrder === 'alpha';
             const isAlphaDesc = dateSortOrder === 'alpha-desc' || dateSortOrder === 'z-a';
@@ -243,7 +245,6 @@ export class BackgroundJobRunner {
             this.addLog('Mode: Flat List (No Folders / Schema-free)');
             this.addLog(`Sort Direction: ${orderLabel}`);
             this.addLog(`Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`);
-            this.addLog(`Clean Bookmark Titles: ${cleanTitles ? 'On' : 'Off'}`);
         } else {
             this.addLog('Starting AI Organization in Background...');
             const modelSummary = selectedModel === 'google/gemini-4-hydrogen'
@@ -253,7 +254,7 @@ export class BackgroundJobRunner {
             this.addLog(`Subfolder Organization: ${subfolderTarget || 'medium'}`);
             this.addLog(`Folder Content Sorting: ${schemaSortOrder || 'Alphabetical (A–Z)'}`);
             this.addLog(`Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`);
-            this.addLog(`Clean Bookmark Titles: ${cleanTitles ? 'On' : 'Off'}`);
+            this.addLog(`Clean Bookmark Titles: ${effectiveCleanTitles ? 'On' : 'Off'}`);
             this.addLog(`Category Source: ${inferCategories ? 'AI inferred from bookmarks' : `${categories.length} manual categories`}`);
         }
 
@@ -310,7 +311,7 @@ export class BackgroundJobRunner {
             subfolderTarget,
             sortAlphabetically,
             removeDuplicates,
-            cleanTitles,
+            effectiveCleanTitles,
             flatDateSort,
             dateSortOrder,
             schemaSortOrder,

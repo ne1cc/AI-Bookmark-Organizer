@@ -337,8 +337,8 @@ export function classificationModelFor(model) {
         : model;
 }
 
-// Model ids in the UI are OpenRouter-namespaced ("google/gemini-4-hydrogen").
-// The native Gemini API wants the bare id ("gemini-4-hydrogen").
+// Model ids in the UI are OpenRouter-namespaced ("google/gemini-3.5-flash-lite").
+// The native Gemini API wants the bare id ("gemini-3.5-flash-lite").
 export function geminiModelId(model) {
     const bare = model.replace(/^google\//, '');
     // Google AI Studio deprecated gemini-2.5-pro for new users in favor of gemini-3.1-pro-preview

@@ -1210,7 +1210,8 @@ export default function Organizer({ theme = 'light' }) {
     }, [activeDateSpan])
 
     const startProcess = useCallback(async () => {
-        const requiresApiKey = !flatDateSort || cleanTitles;
+        const effectiveCleanTitles = !flatDateSort && cleanTitles;
+        const requiresApiKey = !flatDateSort;
         if (requiresApiKey && !apiKey) {
             setErrorMsg(`Please enter your Google Gemini / AI Studio or OpenRouter API Key.`);
             return;
@@ -1283,8 +1284,7 @@ export default function Organizer({ theme = 'light' }) {
                     { message: isAlpha ? 'Starting Alphabetical Sort...' : 'Starting Chronological Date Sort...', timestamp: new Date() },
                     { message: 'Mode: Flat List (No Folders / Schema-free)', timestamp: new Date() },
                     { message: `Sort Direction: ${orderLabel}`, timestamp: new Date() },
-                    { message: `Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`, timestamp: new Date() },
-                    { message: `Clean Bookmark Titles: ${cleanTitles ? 'On' : 'Off'}`, timestamp: new Date() }
+                    { message: `Remove Duplicate URLs: ${removeDuplicates ? 'On' : 'Off'}`, timestamp: new Date() }
                 ]);
             } else {
                 const selectedModelLabel = models.find(m => m.id === selectedModel)?.label || selectedModel;
@@ -1377,7 +1377,7 @@ export default function Organizer({ theme = 'light' }) {
                                     subfolderTarget,
                                     sortAlphabetically,
                                     removeDuplicates,
-                                    cleanTitles,
+                                    cleanTitles: effectiveCleanTitles,
                                     flatDateSort,
                                     dateSortOrder: effectiveDateSortOrder,
                                     schemaSortOrder,
@@ -1502,7 +1502,7 @@ export default function Organizer({ theme = 'light' }) {
                 subfolderTarget,
                 sortAlphabetically,
                 removeDuplicates,
-                cleanTitles,
+                effectiveCleanTitles,
                 flatDateSort,
                 effectiveDateSortOrder,
                 schemaSortOrder,
@@ -1602,7 +1602,6 @@ export default function Organizer({ theme = 'light' }) {
     // progress (typing or Change) rather than derived once from the key.
     const [keyOpen, setKeyOpen] = useState(false);
 
-    const needsKey = !flatDateSort || cleanTitles;
     const waitingForReview = Boolean(planForReview || resultForReview);
     const clampedProgress = Math.min(99, Math.max(0, progress));
 
@@ -1755,54 +1754,54 @@ export default function Organizer({ theme = 'light' }) {
                             : 'AI files your bookmarks into category folders and subfolders.'}
                     </p>
 
-                    {/* API key: one line once saved, full field while empty or being changed */}
-                    <section className="group">
-                        {apiKey && !keyOpen ? (
-                            <div className="setting-row">
-                                <div className="setting-title with-icon">
-                                    <Check size={15} className="ok-icon" />
-                                    {provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} API key saved
+                    {/* API key: hidden when sorting without AI; one line once saved, full field while empty or being changed */}
+                    {!flatDateSort && (
+                        <section className="group">
+                            {apiKey && !keyOpen ? (
+                                <div className="setting-row">
+                                    <div className="setting-title with-icon">
+                                        <Check size={15} className="ok-icon" />
+                                        {provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} API key saved
+                                    </div>
+                                    <button type="button" className="btn-quiet" onClick={() => setKeyOpen(true)}>Change</button>
                                 </div>
-                                <button type="button" className="btn-quiet" onClick={() => setKeyOpen(true)}>Change</button>
-                            </div>
-                        ) : (
-                            <>
-                                <label className="field-label" htmlFor="api-key">
-                                    API Key {needsKey ? <span className="required">*</span> : null}
-                                    <span className="hint">
-                                        {needsKey ? 'Google Gemini (AI Studio) or OpenRouter' : 'Optional for flat sorting'}
-                                    </span>
-                                </label>
-                                <input
-                                    id="api-key"
-                                    className="text-input"
-                                    type="password"
-                                    placeholder="AIza... or AQ... (Google AI Studio / Gemini) or sk-or-... (OpenRouter)"
-                                    value={apiKey}
-                                    autoFocus={keyOpen}
-                                    onChange={(e) => { setKeyOpen(true); handleApiKeyChange(e.target.value); }}
-                                    onBlur={() => setKeyOpen(false)}
-                                />
-                                <div className="key-links">
-                                    <a className="link" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">
-                                        <span>Get Gemini API Key (Google AI Studio - Free)</span>
-                                        <ExternalLink size={11} />
-                                    </a>
-                                    <a className="link" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">
-                                        <span>Get OpenRouter Key</span>
-                                        <ExternalLink size={11} />
-                                    </a>
-                                </div>
-                                <p className="hint with-icon">
-                                    <Lock size={13} className="ok-icon" />
-                                    <span>
-                                        Your API key is stored locally in your browser. The provider is detected
-                                        automatically{apiKey ? `: ${provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'}` : ''}.
-                                    </span>
-                                </p>
-                            </>
-                        )}
-                    </section>
+                            ) : (
+                                <>
+                                    <label className="field-label" htmlFor="api-key">
+                                        API Key <span className="required">*</span>
+                                        <span className="hint">Google Gemini (AI Studio) or OpenRouter</span>
+                                    </label>
+                                    <input
+                                        id="api-key"
+                                        className="text-input"
+                                        type="password"
+                                        placeholder="AIza... or AQ... (Google AI Studio / Gemini) or sk-or-... (OpenRouter)"
+                                        value={apiKey}
+                                        autoFocus={keyOpen}
+                                        onChange={(e) => { setKeyOpen(true); handleApiKeyChange(e.target.value); }}
+                                        onBlur={() => setKeyOpen(false)}
+                                    />
+                                    <div className="key-links">
+                                        <a className="link" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">
+                                            <span>Get Gemini API Key (Google AI Studio - Free)</span>
+                                            <ExternalLink size={11} />
+                                        </a>
+                                        <a className="link" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">
+                                            <span>Get OpenRouter Key</span>
+                                            <ExternalLink size={11} />
+                                        </a>
+                                    </div>
+                                    <p className="hint with-icon">
+                                        <Lock size={13} className="ok-icon" />
+                                        <span>
+                                            Your API key is stored locally in your browser. The provider is detected
+                                            automatically{apiKey ? `: ${provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'}` : ''}.
+                                        </span>
+                                    </p>
+                                </>
+                            )}
+                        </section>
+                    )}
 
                     {/* Source: browser bookmarks unless a file is dropped in */}
                     <section className="group">
@@ -1855,7 +1854,7 @@ export default function Organizer({ theme = 'light' }) {
                     </section>
 
                     {/* Model */}
-                    {needsKey && (
+                    {!flatDateSort && (
                         <section className="group">
                             <div className="field-label">Select AI Model</div>
                             <Segmented
@@ -2116,7 +2115,7 @@ export default function Organizer({ theme = 'light' }) {
                                 {[
                                     removeDuplicates && 'Dedupe',
                                     !flatDateSort && reviewFolders && 'Review',
-                                    cleanTitles && 'AI titles'
+                                    !flatDateSort && cleanTitles && 'AI titles'
                                 ].filter(Boolean).join(' · ') || 'None on'}
                             </span>
                         </summary>
@@ -2143,20 +2142,20 @@ export default function Organizer({ theme = 'light' }) {
                                 </div>
                             )}
 
-                            <div className="setting-row">
-                                <div>
-                                    <div className="setting-title">
-                                        Clean Titles with AI
-                                        <span className="badge">Consumes AI Tokens</span>
+                            {!flatDateSort && (
+                                <div className="setting-row">
+                                    <div>
+                                        <div className="setting-title">
+                                            Clean Titles with AI
+                                            <span className="badge">Consumes AI Tokens</span>
+                                        </div>
+                                        <div className="setting-desc">
+                                            Uses AI to rewrite messy, truncated, or raw-URL titles into human-readable names. Consumes AI tokens.
+                                        </div>
                                     </div>
-                                    <div className="setting-desc">
-                                        {flatDateSort
-                                            ? `Uses AI to rewrite cryptic, truncated, or raw-URL titles into clean names while preserving ${flatSortType === 'alpha' ? 'alphabetical' : 'chronological date'} order. Consumes AI tokens and requires an API key.`
-                                            : 'Uses AI to rewrite messy, truncated, or raw-URL titles into human-readable names. Consumes AI tokens.'}
-                                    </div>
+                                    <Switch label="Clean Titles with AI" checked={cleanTitles} onChange={handleCleanTitlesToggle} />
                                 </div>
-                                <Switch label="Clean Titles with AI" checked={cleanTitles} onChange={handleCleanTitlesToggle} />
-                            </div>
+                            )}
 
                             <div className="setting-row">
                                 <div>

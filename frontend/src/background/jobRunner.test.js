@@ -422,6 +422,13 @@ describe('BackgroundJobRunner', () => {
             expect(flat.answer).toEqual({ decision: 'no-reviewer' });
         });
 
+        it('disables cleanTitles when flatDateSort is true', async () => {
+            await runner.startJob({ apiKey: 'k', cleanTitles: true, flatDateSort: true, dateSortOrder: 'desc' }, null);
+            expect(OrganizerService).toHaveBeenCalled();
+            expect(OrganizerService.mock.calls.at(-1)[7]).toBe(false);
+            expect(runner.getState().logs.some(l => l.message.includes('Clean Bookmark Titles'))).toBe(false);
+        });
+
         it('ignores unrecognised decisions and decisions with nothing pending', async () => {
             const record = {};
             OrganizerService.mockImplementationOnce(pausingOrganizer(record));
